@@ -93,8 +93,26 @@ bun run test           # 冒烟测试
 bun run lint           # ESLint（@antfu/eslint-config）
 bun run typecheck      # bun check
 bun run check:patches  # 补丁自检
+bun run benchmark      # 性能基线（需要先 bun run build）
 bun run release        # bumpp：升版本、打 tag、推送
 ```
+
+### 性能基线
+
+`bun run benchmark` 对 `dist/dsh` 量冷启动、服务启动、空闲内存、并发吞吐与分发体积。
+它只测量、不判定：数值随机器差异很大，用途是同一台机器上改前改后对比，
+以及确认打包没有引入数量级退化。
+
+本机（Windows x64，Bun 1.4.5）的一次实测：
+
+| 指标 | 实测 |
+| :--- | ---: |
+| 冷启动 `--version` | 404 ms |
+| 启动到首个 HTTP 200 | 1987 ms |
+| 空闲常驻内存 | 236 MB |
+| 并发吞吐 | 1662 req/s（200 并发） |
+| 可执行文件 | 129 MB |
+| 磁盘资源 | 236 MB |
 
 ### 升级 dsh 之后
 

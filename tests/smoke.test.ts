@@ -9,6 +9,7 @@ import { inlinePackageManifest } from '../preload/utils/manifest.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
 import { escapeRegExp, findFunctionRange, replaceFunction } from '../preload/utils/source.ts'
 import { ENGINE_PACKAGE, FULL_COPY, keep, keepPackage, skipPackage } from '../scripts/assets.gen.ts'
+import { directorySize, median } from '../scripts/benchmark.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'dshb-test-'))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
@@ -162,6 +163,27 @@ describe('asset pruning', () => {
     expect(keepPackage('dsh', ['package.json'])).toBe(true)
     expect(keepPackage('dsh-session', [])).toBe(false)
     expect(keepPackage('dsh-session', ['package.json', 'cordis.patch.yml'])).toBe(true)
+  })
+})
+
+describe('benchmark helpers', () => {
+  test('中位数：奇数取中间，偶数取两侧均值', () => {
+    expect(median([3, 1, 2])).toBe(2)
+    expect(median([4, 1, 3, 2])).toBe(2.5)
+    expect(median([7])).toBe(7)
+  })
+
+  test('中位数不接受空数组', () => {
+    expect(() => median([])).toThrow()
+  })
+
+  test('目录体积递归求和，缺失目录返回 0', () => {
+    const root = join(scratch, 'sized')
+    mkdirSync(join(root, 'nested'), { recursive: true })
+    writeFileSync(join(root, 'a.txt'), 'x'.repeat(100))
+    writeFileSync(join(root, 'nested', 'b.txt'), 'y'.repeat(50))
+    expect(directorySize(root)).toBe(150)
+    expect(directorySize(join(scratch, 'missing'))).toBe(0)
   })
 })
 

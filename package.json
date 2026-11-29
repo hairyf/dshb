@@ -18,6 +18,7 @@
     "build:assets": "bun scripts/assets.gen.ts",
     "build:binary": "bun scripts/build.ts",
     "check:patches": "bun scripts/checks.ts",
+    "benchmark": "bun scripts/benchmark.ts",
     "typecheck": "bun check",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
