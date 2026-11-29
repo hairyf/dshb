@@ -1,0 +1,191 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, sep } from 'node:path'
+// 关键逻辑的冒烟测试：补丁匹配、清单内联、资源裁剪规则、命令行归一化、内置注册表。
+// 全部与平台无关（涉及路径的地方按 path.sep 断言），可在 Windows / macOS / Linux 上跑。
+import { afterAll, describe, expect, test } from 'bun:test'
+import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES, VIRTUAL_MODULES } from '../preload/patches/index.ts'
+import { inlinePackageManifest } from '../preload/utils/manifest.ts'
+import { applyPatchGroup } from '../preload/utils/patch.ts'
+import { escapeRegExp, findFunctionRange, replaceFunction } from '../preload/utils/source.ts'
+import { ENGINE_PACKAGE, FULL_COPY, keep, keepPackage, skipPackage } from '../scripts/assets.gen.ts'
+
+const scratch = mkdtempSync(join(tmpdir(), 'dshb-test-'))
+afterAll(() => rmSync(scratch, { recursive: true, force: true }))
+
+describe('source patching', () => {
+  test('替换函数体时跳过字符串、模板串与注释里的花括号', () => {
+    // 模板串插值里的花括号必须被扫描器跳过；用变量拼出来，避免源码里出现字面量插值。
+    const interpolation = '$' + '{ { y: 1 }.y }'
+    const code = [
+      'function target() {',
+      '  const a = "}";',
+      `  const b = \`x${interpolation}}\`;`,
+      '  // } 注释里的花括号',
+      '  /* } 块注释 */',
+      '  return 1;',
+      '}',
+      'function after() { return 2; }',
+    ].join('\n')
+    const range = findFunctionRange(code, 'target')
+    expect(range).toBeDefined()
+    const replaced = replaceFunction(code, 'target', 'function target() { return 42; }')
+    expect(replaced).toContain('return 42;')
+    expect(replaced).toContain('function after() { return 2; }')
+    expect(replaced).not.toContain('const a')
+  })
+
+  test('找不到函数时返回 undefined 而不是抛错', () => {
+    expect(findFunctionRange('const x = 1;', 'missing')).toBeUndefined()
+    expect(replaceFunction('const x = 1;', 'missing', 'nope')).toBeUndefined()
+  })
+
+  test('转义正则元字符', () => {
+    expect(new RegExp(`^${escapeRegExp('a.b(c)[d]')}$`).test('a.b(c)[d]')).toBe(true)
+    expect(new RegExp(`^${escapeRegExp('a.b')}$`).test('axb')).toBe(false)
+  })
+})
+
+describe('manifest inlining', () => {
+  test('把 ../package.json 的 require 内联成对象字面量', () => {
+    const packageDir = join(scratch, 'pkg-a')
+    mkdirSync(join(packageDir, 'lib'), { recursive: true })
+    writeFileSync(join(packageDir, 'package.json'), JSON.stringify({ name: 'pkg-a', version: '1.2.3' }))
+    const source = 'const { version } = createRequire(import.meta.url)("../package.json");'
+    const file = join(packageDir, 'lib', 'index.js')
+    const patched = inlinePackageManifest(source, file)
+    expect(patched).toBeDefined()
+    expect(patched).toContain('"version":"1.2.3"')
+    expect(patched).not.toContain('createRequire')
+  })
+
+  test('没有同级清单时不动源码', () => {
+    const file = join(scratch, 'nowhere', 'lib', 'index.js')
+    const source = 'const m = createRequire(import.meta.url)("../package.json");'
+    expect(inlinePackageManifest(source, file)).toBeUndefined()
+  })
+})
+
+describe('patch table', () => {
+  test('必需补丁都在表里', () => {
+    const names = new Set(LOAD_PATCH_GROUPS.flatMap(group => group.patches.map(patch => patch.name)))
+    for (const required of [
+      'internal-modules',
+      'module-loader',
+      'strip-types',
+      'install-anchor',
+      'typert-registry',
+      'hmr-canonical-path',
+      'package-json/runtime-version',
+      'package-json/inline-manifest',
+    ]) {
+      expect(names.has(required)).toBe(true)
+    }
+    expect(RESOLVE_PATCHES.map(patch => patch.name)).toContain('addon-stub')
+    expect(RESOLVE_PATCHES.map(patch => patch.name)).toContain('rrule-cjs')
+  })
+
+  test('宽 filter 不会遮蔽后面的窄 filter', () => {
+    for (let later = 1; later < LOAD_PATCH_GROUPS.length; later += 1) {
+      const group = LOAD_PATCH_GROUPS[later]
+      if (group === undefined)
+        continue
+      for (let earlier = 0; earlier < later; earlier += 1) {
+        const shadow = LOAD_PATCH_GROUPS[earlier]
+        if (shadow === undefined)
+          continue
+        expect(group.filter.source.includes(shadow.filter.source)).toBe(false)
+      }
+    }
+  })
+
+  test('补丁能命中真实包路径（按当前平台分隔符）', () => {
+    const byName = new Map(LOAD_PATCH_GROUPS.flatMap(group => group.patches.map(patch => [patch.name, patch] as const)))
+    const path = (...parts: string[]) => ['', 'node_modules', ...parts].join(sep)
+    expect(byName.get('internal-modules')?.filter.test(path('@deepseek-ai', 'dsh-app-boot', 'lib', 'index.js'))).toBe(true)
+    expect(byName.get('module-loader')?.filter.test(path('@deepseek-ai', 'cordis-plugin-loader', 'lib', 'index.js'))).toBe(true)
+    expect(byName.get('strip-types')?.filter.test(path('@deepseek-ai', 'dsh-ptc-runtime-node', 'lib', 'index.js'))).toBe(true)
+    expect(byName.get('hmr-canonical-path')?.filter.test(path('@deepseek-ai', 'dsh-hmr', 'lib', 'index.js'))).toBe(true)
+    expect(byName.get('package-json/inline-manifest')?.filter.test(path('@deepseek-ai', 'dsh-llm', 'lib', 'index.js'))).toBe(true)
+  })
+
+  test('虚拟模块表覆盖 addon stub', () => {
+    expect(Object.keys(VIRTUAL_MODULES)).toContain('node-addon-require-builtin')
+    expect(VIRTUAL_MODULES['node-addon-require-builtin']).toContain('requireBuiltin')
+  })
+
+  test('分组应用会记录命中的补丁名', () => {
+    const group = LOAD_PATCH_GROUPS.find(candidate =>
+      candidate.patches.some(patch => patch.name === 'hmr-canonical-path'),
+    )
+    expect(group).toBeDefined()
+    const code = 'function canonicalPath(filename) {\n\t\tconst parent = dirname(filename);\n\t\tif (parent === filename) throw error;\n}'
+    const result = applyPatchGroup(group!, code, 'dsh-hmr')
+    expect(result.applied).toContain('hmr-canonical-path')
+    expect(result.code).toContain('return filename;')
+  })
+})
+
+describe('asset pruning', () => {
+  test('保留运行期资源，丢弃源码与文档', () => {
+    expect(keep(['package.json'], false)).toBe(true)
+    expect(keep(['cordis.patch.yml'], false)).toBe(true)
+    expect(keep(['lib', 'client.js'], false)).toBe(true)
+    expect(keep(['lib', 'client.pdf.js'], false)).toBe(true)
+    expect(keep(['locale', 'en.json'], false)).toBe(true)
+    expect(keep(['dist', 'assets', 'index.js'], false)).toBe(true)
+    expect(keep(['src', 'index.ts'], false)).toBe(false)
+    expect(keep(['lib', 'index.js'], false)).toBe(false)
+    expect(keep(['lib', 'index.js.map'], false)).toBe(false)
+    expect(keep(['README.md'], false)).toBe(false)
+    expect(keep(['README.i18n.yaml'], false)).toBe(false)
+    expect(keep(['LICENSE'], false)).toBe(false)
+  })
+
+  test('整包复制的包不受扩展名限制', () => {
+    expect(keep(['bin', 'dsoffice.exe'], true)).toBe(true)
+    expect(keep(['program', 'libfoo.dll'], true)).toBe(true)
+    // 文档仍然排除
+    expect(keep(['README.md'], true)).toBe(false)
+  })
+
+  test('只保留当前平台的引擎包', () => {
+    expect(ENGINE_PACKAGE).toBe(`libreoffice-kit-${process.platform}-${process.arch}`)
+    expect(FULL_COPY.has(ENGINE_PACKAGE)).toBe(true)
+    expect(skipPackage(ENGINE_PACKAGE)).toBe(false)
+    expect(skipPackage('libreoffice-kit-wasm')).toBe(true)
+    expect(skipPackage('dsh-session')).toBe(false)
+  })
+
+  test('只剩清单的包整包剔除，dsh 例外', () => {
+    expect(keepPackage('dsh-session-title', ['package.json'])).toBe(false)
+    expect(keepPackage('dsh', ['package.json'])).toBe(true)
+    expect(keepPackage('dsh-session', [])).toBe(false)
+    expect(keepPackage('dsh-session', ['package.json', 'cordis.patch.yml'])).toBe(true)
+  })
+})
+
+describe('generated registry', () => {
+  test('内置插件注册表存在且可加载', async () => {
+    const file = join(import.meta.dir, '..', 'preload', 'generated', 'builtin-plugins.ts')
+    const text = readFileSync(file, 'utf8')
+    expect(text).toContain('BUILTIN_PLUGINS')
+    const module = await import(file)
+    const plugins = module.BUILTIN_PLUGINS as Record<string, () => Promise<unknown>>
+    const specs = Object.keys(plugins)
+    expect(specs.length).toBeGreaterThan(50)
+    expect(specs).toContain('@deepseek-ai/dsh-web-app')
+    // 除官方包外，项目自己装的第三方插件（如 dsh-neartoken）也会进注册表。
+    for (const spec of specs) expect(spec.length).toBeGreaterThan(0)
+    for (const factory of Object.values(plugins)) expect(typeof factory).toBe('function')
+  })
+
+  test('延迟依赖表覆盖上游用裸包名 require 的可选依赖', async () => {
+    const file = join(import.meta.dir, '..', 'preload', 'generated', 'builtin-plugins.ts')
+    const module = await import(file)
+    const lazy = module.LAZY_MODULES as Record<string, () => Promise<unknown>>
+    expect(Object.keys(lazy)).toContain('node-pty')
+    expect(Object.keys(lazy)).toContain('koffi')
+    for (const factory of Object.values(lazy)) expect(typeof factory).toBe('function')
+  })
+})

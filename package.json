@@ -1,0 +1,37 @@
+{
+  "name": "dshb",
+  "type": "module",
+  "version": "0.1.0",
+  "description": "Run DeepSeek Harness on Bun, and package it into a single executable",
+  "module": "index.ts",
+  "bin": {
+    "dshb": "dist/dsh.exe",
+    "dsh": "dist/dsh.exe"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "start": "bun index.ts",
+    "build": "bun run build:registry && bun run build:assets && bun run build:binary",
+    "build:registry": "bun scripts/builtins.gen.ts",
+    "build:assets": "bun scripts/assets.gen.ts",
+    "build:binary": "bun scripts/build.ts",
+    "check:patches": "bun scripts/checks.ts",
+    "typecheck": "bun check",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "test": "bun test",
+    "release": "bumpp",
+    "prepublishOnly": "bun run build"
+  },
+  "devDependencies": {
+    "@antfu/eslint-config": "^10.0.0",
+    "@deepseek-ai/dsh": "^0.2.2-rc.5",
+    "@types/bun": "latest",
+    "bumpp": "^12.3.0",
+    "dsh-neartoken": "^0.27.2",
+    "eslint": "^10.16.0",
+    "typescript": "^5.0.0"
+  }
+}

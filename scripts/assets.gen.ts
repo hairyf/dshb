@@ -1,0 +1,236 @@
+// 构建期：把运行期必须从真实磁盘读取的文件复制到 dist/node_modules。
+//
+// 宿主 JS 已经打进 exe，磁盘上只需要「会被按路径读取」的东西：
+//   - package.json         profile 解析、插件元数据、兼容性检查
+//   - cordis.patch.yml     profile 层
+//   - lib/client*.js       浏览器端 bundle（由 web 服务器按路径读出）
+//   - dist/**              前端静态资源
+//   - locale / presets / 图标等非 JS 资源
+//   - LibreOffice 引擎     整包复制：里面全是 exe/dll/字体，不能按扩展名过滤
+// 源码、sourcemap、类型声明、文档、测试都不进分发目录；一个文件都不剩的包整包跳过。
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { basename, dirname, join, relative, sep } from 'node:path'
+import { embedCompanions } from '../preload/patches/embed.ts'
+
+/** 永远不进分发的目录。 */
+const SKIPPED_DIRS = new Set([
+  'src',
+  'tests',
+  'test',
+  'docs',
+  'sources',
+  'node_modules',
+  '.git',
+])
+
+/** 运行期会被读取的文件类型（整包复制的包不受此限制）。 */
+const KEPT_EXTENSIONS = new Set([
+  '.json',
+  '.yml',
+  '.yaml',
+  '.svg',
+  '.png',
+  '.ico',
+  '.css',
+  '.woff',
+  '.woff2',
+  '.wasm',
+])
+
+/** 纯文档文件：运行期不会读，留着只会让包看起来「有内容」。 */
+const DOC_FILE = /^(?:README|LICENSE|NOTICE|CHANGELOG|AGENTS|CLAUDE)(?:\..*)?$/i
+
+/** 当前平台的原生引擎包名；其它平台的引擎不随本次构建分发。 */
+export const ENGINE_PACKAGE = `libreoffice-kit-${process.platform}-${process.arch}`
+
+/** 需要整包复制的包：引擎目录里是 exe/dll/字体，扩展名过滤会把它们全剪掉。 */
+export const FULL_COPY: ReadonlySet<string> = new Set(['libreoffice-kit', ENGINE_PACKAGE])
+
+/** 即使只剩清单也必须保留的包：dsh 自身是 profile 的安装锚点。 */
+const ALWAYS_KEPT = new Set(['dsh'])
+
+/** 这些包的 lib/*.js 会被当作子进程脚本启动，必须留在磁盘上。 */
+const KEEP_LIB_JS = new Set([
+  'dsh-sandbox-windows-acl',
+  'dsh-ptc-runtime-node',
+])
+
+/**
+ * 子进程脚本的依赖闭包：这些包会以 [node, lib/*.js] 的形式在磁盘上运行，
+ * 它们 import 的每个包都必须真实存在，否则启动即报 MODULE_NOT_FOUND。
+ * 从入口包出发按 dependencies + peerDependencies 做 BFS。
+ */
+const SUBPROCESS_ROOTS = [
+  '@deepseek-ai/dsh-sandbox-windows-acl',
+  '@deepseek-ai/dsh-ptc-runtime-node',
+]
+
+/** 收集子进程入口的完整依赖闭包（包名集合）。 */
+export function subprocessClosure(rootDir: string): Set<string> {
+  const closure = new Set<string>()
+  const queue = [...SUBPROCESS_ROOTS]
+  while (queue.length > 0) {
+    const name = queue.pop() as string
+    if (closure.has(name))
+      continue
+    closure.add(name)
+    let manifest: { dependencies?: Record<string, string>, peerDependencies?: Record<string, string> }
+    try {
+      manifest = JSON.parse(readFileSync(join(rootDir, ...name.split('/'), 'package.json'), 'utf8'))
+    }
+    catch {
+      continue
+    }
+    for (const dependency of [
+      ...Object.keys(manifest.dependencies ?? {}),
+      ...Object.keys(manifest.peerDependencies ?? {}),
+    ]) {
+      if (!closure.has(dependency))
+        queue.push(dependency)
+    }
+  }
+  return closure
+}
+
+/**
+ * 判断一个文件是否要复制。
+ * @param parts 相对包目录的路径分段。
+ * @param fullCopy 该包是否整包复制。
+ * @param keepLibJs 该包的 lib/*.js 是否要作为子进程脚本保留。
+ */
+export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = false): boolean {
+  // 整包复制优先：闭包里的包要能被真实 import，源码目录也在其中（koffi 的 src/koffi 就是）。
+  if (fullCopy) {
+    const name = parts[parts.length - 1] ?? ''
+    if (/\.(?:map|d\.ts|md|markdown|tsbuildinfo)$/i.test(name))
+      return false
+    return !DOC_FILE.test(name)
+  }
+  if (parts.some(part => SKIPPED_DIRS.has(part)))
+    return false
+  const name = parts[parts.length - 1] ?? ''
+  if (/\.(?:map|d\.ts|md|markdown|tsbuildinfo)$/i.test(name))
+    return false
+  if (DOC_FILE.test(name))
+    return false
+  if (keepLibJs && parts[0] === 'lib' && name.endsWith('.js'))
+    return true
+  if (name === 'package.json')
+    return true
+  if (parts.includes('dist'))
+    return true
+  if (name === 'cordis.patch.yml')
+    return true
+  if (/^client.*\.js$/.test(name))
+    return true
+  const dot = name.lastIndexOf('.')
+  return dot !== -1 && KEPT_EXTENSIONS.has(name.slice(dot).toLowerCase())
+}
+
+/** 非当前平台的引擎包直接跳过。 */
+export function skipPackage(name: string): boolean {
+  return name.startsWith('libreoffice-kit-') && name !== ENGINE_PACKAGE
+}
+
+/**
+ * 一个包最终是否进分发目录。
+ * @param packageName 包名。
+ * @param kept 该包保留的文件（相对路径）。
+ */
+export function keepPackage(packageName: string, kept: readonly string[]): boolean {
+  if (kept.length === 0)
+    return false
+  // 只剩 package.json 的包对运行期没有意义（宿主 JS 已在 exe 内），整包剔除。
+  return !(kept.length === 1 && kept[0] === 'package.json' && !ALWAYS_KEPT.has(packageName))
+}
+
+/** 递归收集一个包里要复制的文件（相对路径，`/` 分隔）。 */
+function collect(packageDir: string, fullCopy: boolean, keepLibJs: boolean): string[] {
+  const kept: string[] = []
+  const stack = [packageDir]
+  while (stack.length > 0) {
+    const current = stack.pop() as string
+    const stat = statSync(current)
+    if (stat.isDirectory()) {
+      for (const child of readdirSync(current)) stack.push(join(current, child))
+      continue
+    }
+    const parts = relative(packageDir, current).split(sep)
+    if (keep(parts, fullCopy, keepLibJs))
+      kept.push(parts.join('/'))
+  }
+  return kept
+}
+
+if (import.meta.main) {
+  const ROOT = join(import.meta.dir, '..')
+  const SOURCE = join(ROOT, 'node_modules', '@deepseek-ai')
+  const TARGET = join(ROOT, 'dist', 'node_modules', '@deepseek-ai')
+
+  let packages = 0
+  let skipped = 0
+  let files = 0
+  let bytes = 0
+  mkdirSync(TARGET, { recursive: true })
+
+  // 子进程脚本要真实解析 import，它们的依赖闭包必须原样落到磁盘上。
+  const closure = subprocessClosure(join(ROOT, 'node_modules'))
+
+  for (const entry of readdirSync(SOURCE, { withFileTypes: true })) {
+    if (!entry.isDirectory())
+      continue
+    const packageDir = join(SOURCE, entry.name)
+    if (!existsSync(join(packageDir, 'package.json')))
+      continue
+    if (skipPackage(entry.name)) {
+      skipped += 1
+      continue
+    }
+    const qualified = `@deepseek-ai/${entry.name}`
+    const inClosure = closure.has(qualified)
+    const kept = collect(packageDir, FULL_COPY.has(entry.name) || inClosure, KEEP_LIB_JS.has(entry.name))
+    if (!keepPackage(entry.name, kept)) {
+      skipped += 1
+      continue
+    }
+    for (const relativePath of kept) {
+      const destination = join(TARGET, entry.name, ...relativePath.split('/'))
+      mkdirSync(dirname(destination), { recursive: true })
+      copyFileSync(join(packageDir, ...relativePath.split('/')), destination)
+      files += 1
+      bytes += statSync(destination).size
+    }
+    packages += 1
+  }
+
+  // 闭包里还有非作用域的包（yaml / koffi / acorn / birpc …），它们放在 node_modules 根下。
+  const rootTarget = join(ROOT, 'dist', 'node_modules')
+  for (const name of [...closure].sort()) {
+    if (name.startsWith('@'))
+      continue
+    const packageDir = join(ROOT, 'node_modules', name)
+    if (!existsSync(join(packageDir, 'package.json')))
+      continue
+    const kept = collect(packageDir, true, false)
+    for (const relativePath of kept) {
+      const destination = join(rootTarget, name, ...relativePath.split('/'))
+      mkdirSync(dirname(destination), { recursive: true })
+      copyFileSync(join(packageDir, ...relativePath.split('/')), destination)
+      files += 1
+      bytes += statSync(destination).size
+    }
+    packages += 1
+  }
+
+  // 原生扩展的伴生动态库：内嵌的 .node 释放后按 PATH 查找，所以放在 exe 同目录。
+  let companions = 0
+  for (const source of embedCompanions) {
+    copyFileSync(source, join(ROOT, 'dist', basename(source)))
+    companions += 1
+  }
+
+  console.log(
+    `[assets.gen] ${packages} 个包, ${files} 个文件, ${(bytes / 1048576).toFixed(1)} MB`
+    + `（跳过 ${skipped} 个包；引擎 ${ENGINE_PACKAGE}；伴生库 ${companions} 个）`,
+  )
+}

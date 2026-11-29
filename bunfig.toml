@@ -1,0 +1,9 @@
+# 运行期 preload：只有这四个文件会被 Bun 逐个执行。
+# preload/patches/*.ts 是补丁定义（纯导出、无副作用），由 plugins.ts 统一注册成一个
+# Bun.plugin —— Bun 的 onLoad 钩子有先后顺序，必须由一个插件实例统一持有。
+preload = [
+  "./preload/toString.ts",
+  "./preload/undici.ts",
+  "./preload/worker.ts",
+  "./preload/plugins.ts",
+]

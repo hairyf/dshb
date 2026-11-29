@@ -1,0 +1,137 @@
+# dshb
+
+在 Bun（JavaScriptCore）上运行 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，并打包成可执行文件。
+
+## 直接运行
+
+```bash
+# 不安装，直接跑
+bunx dshb web --port 3085
+
+# 或者本地仓库里
+bun install
+bun index.ts web --port 3085
+```
+
+参数原样透传给 dsh：profile 名在前，选项在后。
+
+```bash
+bunx dshb --help
+bunx dshb headless "run the tests"
+```
+
+## 打包
+
+```bash
+bun run build
+```
+
+产物是 `dist/` 下的两类文件：
+
+| 路径 | 内容 |
+| --- | --- |
+| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 |
+| `dist/node_modules/@deepseek-ai/**` | 只能按真实路径读取的资源：`package.json`、`cordis.patch.yml`、`lib/client*.js`、前端静态文件、locale、preset、图标、LibreOffice 引擎 |
+| `dist/*.dll` | 原生扩展的伴生动态库（sharp 的 libvips、node-pty 的 conpty） |
+
+可执行文件用 `process.execPath` 定位同目录的 `node_modules`，整个 `dist` 可以整体移动。
+
+```bash
+dist\dsh.exe web --port 3080
+```
+
+## 目录
+
+```
+preload/                    运行期兼容层
+  toString.ts               preload：原生函数 toString 归一
+  undici.ts                 preload：补齐 Dispatcher.close/destroy
+  worker.ts                 preload：把补丁注入派生的 Worker
+  plugins.ts                preload：把 patches/ 注册成一个 Bun.plugin
+  install.ts                编译产物专用：安装目录 + 裸包名解析
+  generated/                构建生成物（builtin-plugins.ts）
+  patches/                  补丁定义，一个文件一个补丁，纯导出无副作用
+    addon-stub.ts           node-addon-require-builtin → 抛错虚拟模块
+    embed.ts                原生 .node 改为静态 require，让 Bun 内嵌
+    internal-modules.ts     dsh-app-boot 的 internalModules()
+    module-loader.ts        cordis-plugin-loader 的 ModuleLoader.fromInternal()
+    lazy-require.ts         裸包名 require 的可选依赖 → 内置模块表兜底
+    strip-types.ts          node:module.stripTypeScriptTypes → Bun.Transpiler
+    package-json.ts         getDshRuntimeVersion() 与 ../package.json 读取
+    install-anchor.ts       INSTALL_ANCHOR 指向可执行文件同目录
+    hmr.ts                  dsh-hmr 的 canonicalPath()
+    typert.ts               typert 产物改走内置注册表
+    rrule.ts                rrule 指回 CJS 入口
+    ptc-launch.ts           PTC worker 用真 Node + 磁盘 bootstrap 路径
+    ptc-worker-env.ts       PTC worker 环境白名单
+    sandbox-runner.ts       沙箱子进程入口解析 + 真 Node
+    index.ts                汇总表（顺序即优先级）
+  utils/                    通用工具
+    patch.ts                补丁类型、分组、应用
+    source.ts               函数体定位与替换
+    manifest.ts             清单读取与内联
+scripts/
+  build.ts                  打包入口（Bun.build --compile）
+  assets.gen.ts             生成 dist/node_modules 资源目录
+  builtins.gen.ts           生成内置插件注册表
+  checks.ts                 补丁自检
+tests/
+  smoke.test.ts             关键逻辑冒烟测试
+```
+
+## 为什么需要内置插件注册表
+
+编译产物里 `import.meta.url` 指向虚拟根目录 `B:/~BUN`，从磁盘加载的模块也无法解析裸包名。
+如果让 Cordis 从磁盘 import 插件，插件会拿到**另一份** `@deepseek-ai/cordis`、`dsh-session`，
+服务注册全部失效。所以插件必须打进可执行文件，并在 `ModuleLoader.fromInternal()` 的 shim 里
+先查注册表，保证与宿主共享同一模块实例。
+
+## 开发
+
+```bash
+bun run test           # 冒烟测试
+bun run lint           # ESLint（@antfu/eslint-config）
+bun run typecheck      # bun check
+bun run check:patches  # 补丁自检
+bun run release        # bumpp：升版本、打 tag、推送
+```
+
+### 升级 dsh 之后
+
+补丁靠「函数名 / 语句形状」匹配，不依赖整段源码文本。升级后先跑：
+
+```bash
+bun run check:patches
+```
+
+任何必需补丁命中数变成 0（`MISS`）或出现 `SHADOW`，就说明上游实现变了，需要更新对应补丁文件。
+
+调试：`DSH_BUN_DEBUG=1` 打印裸包名解析轨迹。
+
+## 已验证的功能
+
+以下都在编译产物 `dist/dsh.exe` 上实测通过：
+
+| 功能 | 验证方式 |
+| --- | --- |
+| CLI | `--version` / `--help` / `web` 启动 |
+| Web UI | 76 个客户端模块、0 控制台错误 |
+| 会话 + 模型调用 | neartoken `deepseek-flash` 真实对话 |
+| 命令工具 | `pwsh` 在 Windows ACL 沙箱内执行 |
+| 终端 | node-pty + xterm，交互式执行命令 |
+| PTC | `run_code` 真实执行 TypeScript 程序 |
+| Office | docx → PDF → PNG，中文渲染正常 |
+
+## 已知限制
+
+- **PTC 与沙箱 runner 需要系统里装 Node.js ≥ 22**。它们依赖 `module.registerHooks`，
+  那是 Node 独有 API，Bun/JSC 没有实现。启动时会自动探测（`PATH`、常见安装位置、
+  `DSH_PTC_NODE` 环境变量）；找不到时 PTC 不可用，其余功能不受影响。
+- HMR 在 Bun 下不可用：JSC 没有可替换的 ESM 模块缓存，插件降级为「只加载、不监听」。
+- `@deepseek-ai/libreoffice-kit-wasm` 不随构建分发（走当前平台的原生引擎）。
+- `@deepseek-ai/node-addon-system` 没有 win32 平台包，Windows 上该能力不可用。
+- 命令类工具依赖 dsh 的 Windows ACL 沙箱；若当前用户无法修改工作区目录权限，
+  会报 `SetNamedSecurityInfoW failed (Win32 5)`，需要修复目录 ACL 或改用 `danger-full-access`。
+- **构建目录不能带 Low 完整性标签**。若工作区被标成 Low integrity（某些沙箱工具会这么做），
+  构建出的 exe 会继承该标签，运行时任何文件写入都返回 `EPERM`。
+  用 `icacls <dir> /setintegritylevel "(OI)(CI)Medium"` 修正后重新构建。

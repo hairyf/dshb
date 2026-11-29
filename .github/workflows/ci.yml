@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  test:
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Lint
+        run: bun run lint
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Unit tests
+        run: bun run test
+
+      - name: Patch compatibility
+        run: bun run check:patches
+
+      # PTC 与沙箱 runner 依赖 Node 独有的 module.registerHooks。
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify Node discovery works
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e 'if (typeof require("node:module").registerHooks !== "function") process.exit(1)'
+          echo "node $(node --version) provides module.registerHooks"
+
+      - name: Build binary
+        run: bun run build
+
+      - name: Smoke the packaged binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN=dist/dsh
+          if [ -f dist/dsh.exe ]; then BIN=dist/dsh.exe; fi
+          test -x "$BIN" || test -f "$BIN"
+          "$BIN" --version
+          "$BIN" --help
+
+      - name: Verify the binary boots the web profile and serves the UI
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN=dist/dsh
+          if [ -f dist/dsh.exe ]; then BIN=dist/dsh.exe; fi
+          "$BIN" web --port 3085 --no-open > server.log 2>&1 &
+          SERVER_PID=$!
+          for _ in $(seq 1 90); do
+            if grep -q "http://" server.log; then break; fi
+            sleep 1
+          done
+          cat server.log
+          URL=$(grep -oE 'http://[^ ]+' server.log | head -1)
+          test -n "$URL"
+          CODE=$(curl -s -o ui.html -w '%{http_code}' "$URL")
+          echo "HTTP $CODE, $(wc -c < ui.html) bytes"
+          test "$CODE" = "200"
+          # 引导清单必须出现在页面里，否则前端模块图没装配起来
+          grep -q '__DSH_BOOT__' ui.html
+          kill "$SERVER_PID" 2>/dev/null || true
