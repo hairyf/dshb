@@ -331,6 +331,10 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
     return false
   if (keepLibJs && parts[0] === 'lib' && name.endsWith('.js'))
     return true
+  // 技能包按路径读取 assets/ 下的脚本（例如 ACL 诊断技能的 .ps1），
+  // 它们不是 KEPT_EXTENSIONS 里的类型，但运行期会 readFileSync。
+  if (parts[0] === 'assets')
+    return true
   if (name === 'package.json')
     return true
   if (parts.includes('dist'))
