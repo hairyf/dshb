@@ -79,11 +79,17 @@ const DOC_FILE = /^(?:README|LICENSE|NOTICE|CHANGELOG|AGENTS|CLAUDE)(?:\..*)?$/i
 const RUNTIME_MARKDOWN = /(?:^|[\\/])(?:SKILL\.md|descriptions[\\/][^\\/]*\.md)$/i
 
 /**
- * 按路径读取的 Markdown 资源目录：包里的 skills/ 与 assets/ 存放提示词与技能正文，
+ * 按路径读取的资源目录：包里的 skills/ 与 assets/ 存放提示词、技能正文与脚手架模板，
  * 代码用 `new URL('../skills/xxx.md', import.meta.url)` 直接读，文件名不固定，
  * 所以整个目录都要保留（不能只认 SKILL.md）。
  */
-const RUNTIME_MARKDOWN_DIRS = /(?:^|[\\/])(?:skills|assets)[\\/]/i
+const RUNTIME_RESOURCE_DIRS = /(?:^|[\\/])(?:skills|assets)[\\/]/i
+
+/**
+ * 技能模板目录里的任意文件都要留：dsh-doc 技能把 templates/ 整个复制给用户当脚手架，
+ * 里面有 index.js、preview.svg、DETAIL.md 等，扩展名不在白名单里。
+ */
+const RUNTIME_TEMPLATE_DIRS = /(?:^|[\\/])templates[\\/]/i
 
 /** 当前平台的原生引擎包名；其它平台的引擎不随本次构建分发。 */
 export const ENGINE_PACKAGE = `libreoffice-kit-${process.platform}-${process.arch}`
@@ -318,7 +324,7 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
       return false
     if (/\.md$/i.test(name)) {
       const path = parts.join('/')
-      if (!RUNTIME_MARKDOWN.test(path) && !RUNTIME_MARKDOWN_DIRS.test(path))
+      if (!RUNTIME_MARKDOWN.test(path) && !RUNTIME_RESOURCE_DIRS.test(path))
         return false
     }
     // koffi 的入口就在 src/koffi/ 下，那个目录必须留；
@@ -327,10 +333,17 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
       && (name.endsWith('.cjs') || name.endsWith('.js'))
     if (inKoffiEntry)
       return true
+    // 技能模板目录要整目录保留（脚手架会被原样复制给用户）。
+    if (RUNTIME_TEMPLATE_DIRS.test(parts.join('/')))
+      return true
     if (parts.some(part => SOURCE_DIRS.has(part)))
       return false
     return !SOURCE_FILE.test(name)
   }
+  // 技能模板目录整目录保留，要放在 SKIPPED_DIRS 之前：
+  // 模板里的 docs/ 是给用户看的说明，不是包自身的文档。
+  if (RUNTIME_TEMPLATE_DIRS.test(parts.join('/')))
+    return true
   if (parts.some(part => SKIPPED_DIRS.has(part)))
     return false
   const name = parts[parts.length - 1] ?? ''
@@ -345,6 +358,10 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
   // 它们不是 KEPT_EXTENSIONS 里的类型，但运行期会 readFileSync。
   if (parts[0] === 'assets')
     return true
+  // 技能模板目录整目录保留：dsh-doc 技能把 templates/ 原样复制成用户脚手架，
+  // 里面有 index.js / preview.svg / DETAIL.md 等不在白名单里的扩展名。
+  if (RUNTIME_TEMPLATE_DIRS.test(parts.join('/')))
+    return true
   if (name === 'package.json')
     return true
   if (parts.includes('dist'))
@@ -356,7 +373,7 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
   // Markdown 只放行运行期会读的那几种，其余（README/CHANGELOG/doc）不进分发。
   if (/\.md$/i.test(name)) {
     const path = parts.join('/')
-    return RUNTIME_MARKDOWN.test(path) || RUNTIME_MARKDOWN_DIRS.test(path)
+    return RUNTIME_MARKDOWN.test(path) || RUNTIME_RESOURCE_DIRS.test(path)
   }
   const dot = name.lastIndexOf('.')
   return dot !== -1 && KEPT_EXTENSIONS.has(name.slice(dot).toLowerCase())
