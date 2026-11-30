@@ -25,6 +25,15 @@
 - ⚡ **高性能服务**：首字响应（HTTP 200）、空闲内存与并发吞吐全面领先官方运行时
 - 🩺 **构建期强校验**：补丁失配直接中断构建，杜绝残缺产物
 
+## Packages
+
+| 包名 | 说明 |
+| --- | --- |
+| `@dshb/dsh` | 主包（仅需安装此包），包含启动器 `bin/dshb.mjs` |
+| `@dshb/win32-x64` / `@dshb/win32-arm64` | Windows 64 位（x64 / ARM64）可执行文件 |
+| `@dshb/linux-x64` / `@dshb/linux-arm64` | Linux 64 位（x64 / ARM64）可执行文件 |
+| `@dshb/darwin-x64` / `@dshb/darwin-arm64` | macOS 64 位（x64 / ARM64）可执行文件 |
+
 ## Usage
 
 ### 1. 直接运行（免安装）

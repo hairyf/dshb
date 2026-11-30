@@ -62,11 +62,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pkg-${{ matrix.slug }}
-          path: packages/${{ matrix.slug }}
+          # 只上传包清单与 dist/，避免把整个仓库带进 artifact。
+          path: |
+            packages/${{ matrix.slug }}/package.json
+            packages/${{ matrix.slug }}/dist
           if-no-files-found: error
           retention-days: 1
 
-  # 先把 8 个平台包发布出去，主包的 optionalDependencies 才能解析到它们。
+  # 先把平台包发布出去，主包的 optionalDependencies 才能解析到它们。
+  # 认证走 npm Trusted Publisher（OIDC），不需要 NPM_TOKEN。
   publish-platforms:
     needs: build
     timeout-minutes: 30
@@ -77,11 +81,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -99,9 +98,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # download-artifact 会把每个 artifact 解到 packages/pkg-<slug>/，
+          # 这里改名回 packages/<slug>/，让包名与目录名一致。
+          for dir in packages/pkg-*/; do
+            slug="${dir#packages/pkg-}"
+            slug="${slug%/}"
+            mv "$dir" "packages/$slug"
+          done
+          ls -1 packages
           for dir in packages/*/; do
-            name=$(basename "$dir")
-            echo "::group::publish @dshb/$name"
+            slug="$(basename "$dir")"
+            echo "::group::publish @dshb/$slug"
             (cd "$dir" && npm publish --access public --provenance)
             echo "::endgroup::"
           done
@@ -118,22 +125,39 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Install
-        run: bun install --frozen-lockfile
-
-      - name: Regenerate the platform manifests at the released version
-        run: bun run build:platforms
+      # 主包只发布 bin/，不需要安装依赖或构建。
+      # 版本号与 optionalDependencies 已在打 tag 前由 bumpp 写进仓库，
+      # 这里不要再跑 build:platforms（会把 workspace:* 覆盖回去）。
+      # npm 不认识 workspace:*（那是 pnpm 的协议），发布前必须换成实际版本号，
+      # 否则用户装主包时 optionalDependencies 解析不到平台包。
+      - name: Rewrite workspace protocol to the released version
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e "
+            const fs = require('node:fs');
+            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const version = pkg.version;
+            const deps = pkg.optionalDependencies ?? {};
+            const names = Object.keys(deps);
+            if (names.length !== 6) {
+              console.error('expected 6 platform packages, got', names.length);
+              process.exit(1);
+            }
+            for (const name of names) deps[name] = version;
+            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '
+');
+            console.log('optionalDependencies ->', version);
+            console.log(names.join('
+'));
+          "
+          grep -A7 optionalDependencies package.json
 
       - name: Publish the root package
         run: npm publish --access public --provenance
