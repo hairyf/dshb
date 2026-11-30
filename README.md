@@ -75,7 +75,25 @@ subprocess runner）会以 `[dsh.exe, lib/xxx.js]` 的形式在磁盘上真实�
 会扫描 `assets/*/SKILL.md` 和 `skills/*/SKILL.md`），以及 inspector devtools 的
 `descriptions/*.md`（issue 说明）。其余 `.md`（README、CHANGELOG、第三方包的 `doc/`）
 只是文档——代码里即使出现也只是注释里的链接，运行期读不到文件，因此不进分发。
-这一条把嵌入资源从 4262 个文件降到 3532 个（-7 MB）。
+
+**`skills/`、`assets/`、`templates/` 整目录保留**。这些目录的文件名不固定，代码按路径直读：
+`new URL('../skills/personalized-pages.md', import.meta.url)`、
+`../assets/<skill>/scripts/*.ps1`、`templates/<name>/**`（脚手架会被原样复制给用户）。
+按扩展名白名单裁剪会漏掉 `.ps1`、`preview.svg`、模板里的 `index.js`，
+表现为技能静默消失——这类漏洞不会报错，只能靠逐目录比对源包与分发产物发现。
+
+### 编译产物里的相对资源路径
+
+上游多个包用 `import.meta.url` 定位随包分发的资源。编译产物里 `import.meta.url` 指向
+exe 自身（`file:///B:/~BUN/root/dsh.exe`），于是 `../skills/x.md` 解析到
+`B:/~BUN/skills/x.md` —— 那里没有文件，读取静默失败。
+
+`preload/patches/package-relative-url.ts` 把这类 `new URL('./…', import.meta.url)`
+统一换成三段查找：原路径 → 嵌入根下的 `node_modules/<pkg>/` → 安装目录的磁盘副本。
+覆盖 `dsh-creation-recommendations`、`dsh-plugin-recommendations`、
+`dsh-experimental-speech-to-text-sensevoice`、`dsh-sandbox-windows-acl`。
+
+注意 `__DSH_INSTALL_ROOT__` 本身已经是 `.../node_modules`，拼路径时不要再加一层。
 
 ### 关于资产嵌入
 
