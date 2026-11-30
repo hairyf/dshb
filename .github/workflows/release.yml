@@ -91,13 +91,25 @@ jobs:
         with:
           bun-version: latest
 
+      # Trusted Publisher 要求 Node >= 22.14.0 且 npm >= 11.5.1，显式钉住下限。
       # 不设 registry-url：那会让 setup-node 写一个带 `_authToken=${NODE_AUTH_TOKEN}`
       # 的 .npmrc，而该变量在 OIDC 流程里是空占位符，npm 会当成本地凭据优先使用，
       # 于是绕过 Trusted Publisher，PUT 直接 404（provenance 却已签名成功，很有迷惑性）。
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: '22.14.0'
+
+      - name: Verify the OIDC toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          # npm 需要这两个变量才能请求 OIDC token；缺一个就会静默退回匿名发布。
+          test -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || { echo "missing ACTIONS_ID_TOKEN_REQUEST_URL"; exit 1; }
+          test -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" || { echo "missing ACTIONS_ID_TOKEN_REQUEST_TOKEN"; exit 1; }
+          echo "OIDC request endpoint present"
 
       - name: Download all platform packages
         uses: actions/download-artifact@v4
