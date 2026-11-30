@@ -18,12 +18,12 @@
 
 - 🚀 **单文件分发**：宿主 CLI 与全部插件打入单一可执行文件，磁盘仅保留必须按真实路径读取的资源
 - 🧭 **参数原样透传**：`dshb web --port 3085` 等价于 `dsh web --port 3085`（profile 在前，选项在后）
-- 🙅 **零依赖子进程**：通过 `BUN_BE_BUN=1` 复用 `dsh.exe` 自身执行子进程脚本（PTC worker、沙箱 runner、子进程 runner 全部复用同一份 exe，无需系统 Node）
+- 🙅 **零依赖子进程**：通过 `BUN_BE_BUN=1` 复用 `dsh.exe` 自身执行子进程脚本（PTC or runner），无需系统 Node
 - 👜 **跨平台预编译**：按 `os`/`cpu` 分发 `@dshb/<slug>` 平台包，支持 `npx @dshb/dsh` 开箱即用
 - 📦 **按需资源裁剪**：剔除源码、测试、类型声明、sourcemap 及纯文档
 - 🔌 **补丁式兼容层**：上游升级仅影响命中的补丁，支持一键自检
 - ⚡ **高性能服务**：首字响应（HTTP 200）、空闲内存与并发吞吐全面领先官方运行时
-- 🩺 **构建期强校验**：补丁失配直接中断构建，杜绝残缺产物
+- 🩺 **构建期强校验**：补丁失配直接中断构建，杜绝残缺产物，保证程序健壮性
 
 ## Packages
 
@@ -145,6 +145,49 @@ dsh 的子进程（PTC worker、沙箱 runner、子进程 runner）靠 `BUN_BE_B
 <details>
 <summary>实现要点</summary>
 
+### 0. Directory Structure
+
+```text
+index.ts                    CLI 入口（源码模式由 bunfig.toml 加载 preload）
+entry.ts                    编译产物入口（先加载 preload 再执行 index.ts）
+bunfig.toml                 源码模式 preload 配置
+bin/dshb.mjs                npm 全局启动器（匹配平台包二进制并 exec）
+preload/                    运行期兼容层
+  index.ts                  运行期补丁统一入口
+  toString.ts               原生函数 toString 归一
+  undici.ts                 补齐 Dispatcher.close/destroy
+  worker.ts                 向派生 Worker 注入补丁
+  plugins.ts                注册 patches/ 为 Bun.plugin
+  realpath.ts               适配 B:/~BUN 虚拟路径的 realpath
+  install.ts                编译产物专用：安装根目录、裸包解析与惰性模块表
+  build.ts                  构建期插件集成
+  generated/                自动生成物（builtin-plugins.ts）
+  patches/                  单文件纯导出补丁模块（index.ts 定义优先级顺序）
+  utils/                    补丁工具集（源码替换、清单内联、通配符兜底）
+scripts/
+  build.ts                  构建编排（5 步：清单 → 注册表 → 资源 → 编译 → 移入平台包）
+  assets.gen.ts             生成 dist/node_modules 与嵌入暂存目录
+  builtins.gen.ts           生成内置插件注册表
+  platforms.ts              平台目标定义（6 个 os/cpu 组合）
+  platforms.gen.ts          生成 packages/* 清单与主包 optionalDependencies
+  package.platform.ts       把 dist/ 移入 packages/<slug>/dist（node_modules → vendor）
+  checks.ts                 补丁完整性 + 锚点包自检（失配即中断构建）
+  benchmark.ts              性能基线测试
+packages/
+  <slug>/package.json       平台包清单（os/cpu 限定，只含 dist/）
+  <slug>/dist/              构建产物（.gitignore 忽略，由 CI 生成）
+tests/
+  smoke.test.ts             单元测试（补丁匹配、资源裁剪、注册表）
+  e2e.test.ts               端到端（真实入口启动 Web，断言 token 交换与页面渲染）
+bumpp.config.ts             版本发布配置
+.github/
+  workflows/ci.yml          CI（三平台：静态检查 → 构建 → bun test）
+  workflows/release.yml     Release（六平台原生构建 + 发布）
+  scripts/verify.oidc.ts    发布前校验 npm 版本与 OIDC 端点
+  scripts/publish.platforms.ts  整理 artifact、打包并发布六个平台包
+  scripts/publish.root.ts   发布主包
+```
+
 ### 1. 模块解析与内置插件（避免双份实例）
 
 * **内置注册表**（`scripts/builtins.gen.ts`）：编译产物中 `import.meta.url` 指向虚拟根目录 `B:/~BUN`，磁盘加载会导致加载双份 `@deepseek-ai/cordis` 与 `dsh-session` 从而破坏服务注册。所有插件均打入 exe，由 `ModuleLoader.fromInternal()` 优先查表。因含平台专属包（如 `dsh-cua-windows`），CI 会在各平台先执行 `bun run build:registry` 再 `typecheck`。
@@ -190,49 +233,6 @@ dsh 的子进程（PTC worker、沙箱 runner、子进程 runner）靠 `BUN_BE_B
 
 </details>
 
-## Directory Structure
-
-```text
-index.ts                    CLI 入口（源码模式由 bunfig.toml 加载 preload）
-entry.ts                    编译产物入口（先加载 preload 再执行 index.ts）
-bunfig.toml                 源码模式 preload 配置
-bin/dshb.mjs                npm 全局启动器（匹配平台包二进制并 exec）
-preload/                    运行期兼容层
-  index.ts                  运行期补丁统一入口
-  toString.ts               原生函数 toString 归一
-  undici.ts                 补齐 Dispatcher.close/destroy
-  worker.ts                 向派生 Worker 注入补丁
-  plugins.ts                注册 patches/ 为 Bun.plugin
-  realpath.ts               适配 B:/~BUN 虚拟路径的 realpath
-  install.ts                编译产物专用：安装根目录、裸包解析与惰性模块表
-  build.ts                  构建期插件集成
-  generated/                自动生成物（builtin-plugins.ts）
-  patches/                  单文件纯导出补丁模块（index.ts 定义优先级顺序）
-  utils/                    补丁工具集（源码替换、清单内联、通配符兜底）
-scripts/
-  build.ts                  构建编排（5 步：清单 → 注册表 → 资源 → 编译 → 移入平台包）
-  assets.gen.ts             生成 dist/node_modules 与嵌入暂存目录
-  builtins.gen.ts           生成内置插件注册表
-  platforms.ts              平台目标定义（6 个 os/cpu 组合）
-  platforms.gen.ts          生成 packages/* 清单与主包 optionalDependencies
-  package.platform.ts       把 dist/ 移入 packages/<slug>/dist（node_modules → vendor）
-  checks.ts                 补丁完整性 + 锚点包自检（失配即中断构建）
-  benchmark.ts              性能基线测试
-packages/
-  <slug>/package.json       平台包清单（os/cpu 限定，只含 dist/）
-  <slug>/dist/              构建产物（.gitignore 忽略，由 CI 生成）
-tests/
-  smoke.test.ts             单元测试（补丁匹配、资源裁剪、注册表）
-  e2e.test.ts               端到端（真实入口启动 Web，断言 token 交换与页面渲染）
-bumpp.config.ts             版本发布配置
-.github/
-  workflows/ci.yml          CI（三平台：静态检查 → 构建 → bun test）
-  workflows/release.yml     Release（六平台原生构建 + 发布）
-  scripts/verify.oidc.ts    发布前校验 npm 版本与 OIDC 端点
-  scripts/publish.platforms.ts  整理 artifact、打包并发布六个平台包
-  scripts/publish.root.ts   发布主包
-```
-
 ## 已验证功能
 
 以下能力均已在 `packages/<slug>/dist/dsh.exe` 编译产物上实测通过：
@@ -256,13 +256,6 @@ bumpp.config.ts             版本发布配置
   * 不分发 `@deepseek-ai/libreoffice-kit-wasm`（使用当前平台原生引擎）；
   * Windows 暂不支持 `@deepseek-ai/node-addon-system`（无对应平台包）；
   * 不支持 `musl` 系统（上游无对应 LibreOffice 引擎）。
-* **Windows 权限要求**：
-  * 命令工具依赖 Windows ACL 沙箱，若无目录权限会报 `SetNamedSecurityInfoW failed (Win32 5)`，需修复目录 ACL 或改用 `danger-full-access`；
-  * 构建目录不可带有 **Low 完整性标签**：产物会继承该标签，启动时写 `~/.dsh/profiles/<name>/cordis.yml` 报 `EPERM`。表现为 `--version` / `--help` 正常、`web` 立即退出。修复：
-    ```powershell
-    icacls <构建目录> /setintegritylevel "(OI)(CI)Medium"
-    ```
-    改完必须**重新构建**，否则 exe 仍带着旧标签。若标签来自父目录的继承项，需一并修复父目录。
 
 ## Development
 

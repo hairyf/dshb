@@ -90,6 +90,25 @@ if (import.meta.main) {
     // minify.identifiers 会把参数名改成 a/b/c 从而破坏它；
     // whitespace 与 syntax 都保留形参名（实测 toString 仍是 "(alpha,beta,gamma)"）。
     minify: { whitespace: true, syntax: true },
+    // 不能用 bytecode（Bun 1.4.5 / 1.4.6 实测）：
+    // 字节码编译器不支持顶层 await，报
+    //   '"await" can only be used inside an "async" function'
+    // 而入口链路上到处是 TLA——index.ts 的 `await runCli()`、
+    // 上游 dsh/lib/bin.js 的 `if (entry === import.meta.url) await runCli()`。
+    // 官方文档说大应用能快 2-4 倍，但改不动上游，只能放弃。
+    // 不用 compile.trim：它与 BUN_BE_BUN 不兼容，且保留所需功能后体积反而更大。
+    // 实测（Bun 1.4.6 canary）：
+    //   trim: true                    106.2 MB，但 BUN_BE_BUN 报 exit 70
+    //   trim: { allow: ["run"] }      151.4 MB，仍报 exit 70
+    //   trim: { allow: ["run","bundler"] } 152.0 MB，仍报 exit 70
+    // 不 trim 是 128.5 MB。dsh 的每个子进程工具（pwsh/glob/grep/run_code）
+    // 都靠 BUN_BE_BUN 让 exe 以 Bun 身份跑磁盘脚本，这个能力不能丢。
+    //
+    // 不用 compile.jitPolicy：实测收益落在噪声里。
+    // 放大 tier-up 阈值确实能让 --version 快几毫秒（247 → 238 ms），但
+    // p90 反而更差（264 → 280 ms），而且一旦在启动后调 setJITPolicy(1)
+    // 恢复交互性能，收益就完全消失（回到 247 ms）。为一个测不准的收益
+    // 引入「何时恢复 JIT」的时序耦合不值得。
     compile: {
       outfile: OUTFILE,
       autoloadBunfig: false,
