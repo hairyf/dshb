@@ -65,12 +65,18 @@ const KEPT_EXTENSIONS = new Set([
   '.woff',
   '.woff2',
   '.wasm',
-  // 技能与预设按路径读取 Markdown（SKILL.md、preset 说明），必须随包分发。
-  '.md',
 ])
 
 /** 纯文档文件：运行期不会读，留着只会让包看起来「有内容」。 */
 const DOC_FILE = /^(?:README|LICENSE|NOTICE|CHANGELOG|AGENTS|CLAUDE)(?:\..*)?$/i
+
+/**
+ * 运行期真的会被读取的 Markdown：技能正文（SKILL.md），以及 inspector
+ * devtools 的 issue 说明（lib/devtools/models/issues_manager/descriptions/*.md）。
+ * 其余 .md（README、CHANGELOG、第三方包的 doc/）只是文档，代码里即使出现
+ * 也只是注释里的链接，运行期读不到文件。
+ */
+const RUNTIME_MARKDOWN = /(?:^|[\\/])(?:SKILL\.md|descriptions[\\/][^\\/]*\.md)$/i
 
 /** 当前平台的原生引擎包名；其它平台的引擎不随本次构建分发。 */
 export const ENGINE_PACKAGE = `libreoffice-kit-${process.platform}-${process.arch}`
@@ -300,9 +306,10 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
     const name = parts[parts.length - 1] ?? ''
     if (/\.(?:map|d\.ts|tsbuildinfo)$/i.test(name))
       return false
-    // 注意：这里不排除 .md —— 上游的 preset / skill 会按路径引用 Markdown
-    // （例如 AGENTS.md、SKILL.md），删掉会让这些能力在运行期读不到文件。
-    if (DOC_FILE.test(name) && !/\.md$/i.test(name))
+    // 文档一律剔除；只有运行期真的会读的 Markdown（SKILL.md、issue 说明）例外。
+    if (DOC_FILE.test(name) && !RUNTIME_MARKDOWN.test(parts.join('/')))
+      return false
+    if (/\.md$/i.test(name) && !RUNTIME_MARKDOWN.test(parts.join('/')))
       return false
     // koffi 的入口就在 src/koffi/ 下，那个目录必须留；
     // 其余 src / vendor / sources 只放源码与测试，运行期读不到。
@@ -319,8 +326,8 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
   const name = parts[parts.length - 1] ?? ''
   if (/\.(?:map|d\.ts|tsbuildinfo)$/i.test(name))
     return false
-  // 只剔除纯文档；SKILL.md 这类被运行期读取的 Markdown 保留。
-  if (DOC_FILE.test(name) && !/\.md$/i.test(name))
+  // 只剔除纯文档；SKILL.md / descriptions/*.md 这类被运行期读取的保留。
+  if (DOC_FILE.test(name) && !RUNTIME_MARKDOWN.test(parts.join('/')))
     return false
   if (keepLibJs && parts[0] === 'lib' && name.endsWith('.js'))
     return true
@@ -332,6 +339,9 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
     return true
   if (/^client.*\.js$/.test(name))
     return true
+  // Markdown 只放行运行期会读的那几种，其余（README/CHANGELOG/doc）不进分发。
+  if (/\.md$/i.test(name))
+    return RUNTIME_MARKDOWN.test(parts.join('/'))
   const dot = name.lastIndexOf('.')
   return dot !== -1 && KEPT_EXTENSIONS.has(name.slice(dot).toLowerCase())
 }

@@ -142,18 +142,30 @@ describe('asset pruning', () => {
     expect(keep(['LICENSE'], false)).toBe(false)
   })
 
-  test('Markdown 保留：技能与预设按路径读取 SKILL.md', () => {
+  test('只保留运行期会读的 Markdown', () => {
+    // 技能正文与 inspector 的 issue 说明会被真实读取
     expect(keep(['assets', 'office', 'SKILL.md'], false)).toBe(true)
     expect(keep(['skills', 'dsh-doc', 'SKILL.md'], false)).toBe(true)
-    expect(keep(['README.md'], false)).toBe(true)
-    // 整包复制同样保留 Markdown
+    expect(keep([
+      'lib',
+      'devtools',
+      'models',
+      'issues_manager',
+      'descriptions',
+      'arInsecureContext.md',
+    ], false)).toBe(true)
+    // 纯文档剔除（代码里出现也只是注释链接）
+    expect(keep(['README.md'], false)).toBe(false)
+    expect(keep(['README.zh.md'], false)).toBe(false)
+    expect(keep(['doc', 'usage.md'], false)).toBe(false)
+    // 整包复制走同一套规则
     expect(keep(['assets', 'office', 'SKILL.md'], true)).toBe(true)
+    expect(keep(['README.md'], true)).toBe(false)
   })
 
   test('整包复制的包不受扩展名限制', () => {
     expect(keep(['bin', 'dsoffice.exe'], true)).toBe(true)
     expect(keep(['program', 'libfoo.dll'], true)).toBe(true)
-    expect(keep(['README.md'], true)).toBe(true)
   })
 
   test('只保留当前平台的引擎包', () => {
