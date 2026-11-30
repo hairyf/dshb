@@ -73,10 +73,11 @@ if (import.meta.main) {
     entrypoints: [ENTRY],
     plugins: [dshBuildPlugin],
     target: 'bun',
-    // 只压空白：不改标识符、不改语法。
+    // 压空白 + 语法折叠，但**不改标识符**。
     // dsh-api-gateway 用 Function.prototype.toString 提取参数名做 RPC 绑定，
-    // minify.identifiers / minify.syntax 会破坏它；whitespace 不会。
-    minify: { whitespace: true },
+    // minify.identifiers 会把参数名改成 a/b/c 从而破坏它；
+    // whitespace 与 syntax 都保留形参名（实测 toString 仍是 "(alpha,beta,gamma)"）。
+    minify: { whitespace: true, syntax: true },
     compile: {
       outfile: OUTFILE,
       autoloadBunfig: false,
