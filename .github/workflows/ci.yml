@@ -6,7 +6,13 @@ on:
   pull_request:
     branches: [main]
 
-permissions: {}
+# 同一分支/PR 有新提交时，自动取消尚未跑完的旧任务
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -16,6 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -25,87 +32,76 @@ jobs:
         with:
           bun-version: latest
 
-      - name: Install
+      - name: Install dependencies
         run: bun install --frozen-lockfile
 
       # 内置插件注册表按「本机装得上的包」生成，含平台专属条目
-      # （例如 dsh-cua-windows 只在 win32/linux 安装）。提交进仓库的那份
-      # 是在某一个平台上生成的，别的平台 typecheck 会报「找不到模块」。
-      # 所以在每个平台先按本机实际情况重新生成一次。
-      - name: Regenerate the builtin plugin registry
+      # （例如 dsh-cua-windows 只在 win32/linux 安装）。仓库内的快照仅对应单一平台，
+      # 跨平台 typecheck 会报「找不到模块」，因此需在各平台按实际环境重新生成。
+      - name: Regenerate builtin plugin registry
         run: bun run build:registry
 
-      - name: Lint
-        run: bun run lint
+      - name: Static checks & unit tests
+        run: |
+          bun run lint
+          bun run typecheck
+          bun run test
+          bun run check:patches
 
-      - name: Typecheck
-        run: bun run typecheck
-
-      - name: Unit tests
-        run: bun run test
-
-      - name: Patch compatibility
-        run: bun run check:patches
-
-      # PTC 与沙箱 runner 依赖 Node 独有的 module.registerHooks。
-      - name: Setup Node.js
+      # PTC 与沙箱 runner 依赖 Node 独有的 module.registerHooks
+      - name: Setup & verify Node.js
         uses: actions/setup-node@v5
         with:
           node-version: '22'
 
-      - name: Verify Node discovery works
-        shell: bash
-        run: |
-          set -euo pipefail
-          node -e 'if (typeof require("node:module").registerHooks !== "function") process.exit(1)'
-          echo "node $(node --version) provides module.registerHooks"
-
       - name: Build binary
-        run: bun run build
+        run: |
+          node -e 'if (typeof require("node:module").registerHooks !== "function") process.exit(1)'
+          echo "Verified node $(node --version) provides module.registerHooks"
+          bun run build
 
-      # 构建产物落在 packages/<slug>/dist/，仓库根不再有 dist/。
-      - name: Smoke the packaged binary
+      # 测试用户真实入口 bin/dshb.mjs（按 @dshb/<slug> 解析平台包二进制，与 npm 安装路径一致）
+      - name: Smoke test CLI & Web UI
         shell: bash
         run: |
           set -euo pipefail
-          # 只找当前平台实际产出的那一个：另一个 glob 不匹配时 ls 会报错。
-          BIN=$(find packages -maxdepth 3 -type f \( -name dsh -o -name dsh.exe \) | head -1)
-          test -n "$BIN"
-          test -f "$BIN"
-          echo "binary: $BIN"
-          "$BIN" --version
-          "$BIN" --help
 
-      - name: Verify the binary boots the web profile and serves the UI
-        shell: bash
-        run: |
-          set -euo pipefail
-          BIN=$(find packages -maxdepth 3 -type f \( -name dsh -o -name dsh.exe \) | head -1)
-          test -n "$BIN"
-          echo "binary: $BIN"
-          "$BIN" web --port 3085 --no-open > server.log 2>&1 &
+          node bin/dshb.mjs --version
+          node bin/dshb.mjs --help
+
+          # 启动后台服务并注册退出清理钩子，防止断言失败导致进程残留（尤其是 Windows）
+          node bin/dshb.mjs web --port 3085 --no-open > server.log 2>&1 &
           SERVER_PID=$!
+          cleanup() {
+            kill "$SERVER_PID" 2>/dev/null || true
+            echo "=== Server Logs ==="
+            cat server.log || true
+          }
+          trap cleanup EXIT
+
+          # 等待服务就绪（最多 90 秒）
           for _ in $(seq 1 90); do
-            if grep -q "http://" server.log; then break; fi
+            grep -q "http://" server.log && break
             sleep 1
           done
-          cat server.log
+
           URL=$(grep -oE 'http://[^ ]+' server.log | head -1)
           test -n "$URL"
-          # 带 token 的 URL 先回 303 并下发会话 cookie，之后带 cookie 取页面才是 200。
+          ORIGIN=$(grep -oE 'https?://[^/]+' <<< "$URL")
+
+          # 1. 验证 Token 交换：携带 token 访问应返回 303 并下发会话 Cookie
           CODE=$(curl -s -c cookies.txt -o /dev/null -w '%{http_code}' "$URL")
-          echo "token exchange: HTTP $CODE"
+          echo "Token exchange: HTTP $CODE"
           test "$CODE" = "303"
-          ORIGIN=$(printf '%s' "$URL" | sed -E 's#(https?://[^/]+).*#\1#')
+
+          # 2. 验证鉴权后的页面渲染与前端引导清单
           CODE=$(curl -s -b cookies.txt -o ui.html -w '%{http_code}' "$ORIGIN/")
-          echo "authenticated page: HTTP $CODE, $(wc -c < ui.html) bytes"
+          echo "Authenticated page: HTTP $CODE, $(wc -c < ui.html) bytes"
           test "$CODE" = "200"
-          # 引导清单必须出现在页面里，否则前端模块图没装配起来
           grep -q '__DSH_BOOT__' ui.html
-          # 启动日志里不能有插件加载失败
-          if grep -q 'failed to load\|failed to import' server.log; then
-            echo 'plugin failed to load:'
-            grep 'failed to load\|failed to import' server.log
+
+          # 3. 确认启动期间无插件加载异常
+          if grep -Eq 'failed to (load|import)' server.log; then
+            echo "Error: Plugin failed to load"
             exit 1
           fi
-          kill "$SERVER_PID" 2>/dev/null || true
