@@ -35,9 +35,12 @@ bun run build
 
 | 路径 | 内容 | 体积 |
 | --- | --- | ---: |
-| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 | 169 MB |
+| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 | 162 MB |
 | `dist/node_modules/**` | 只能按真实路径读取的资源：`package.json`、`cordis.patch.yml`、`lib/client*.js`、前端静态文件、locale、preset、图标、LibreOffice 引擎 | 193 MB |
 | `dist/*.dll` | 原生扩展的伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
+
+合计 373 MB。可执行文件里 110 MB 是 Bun 运行时本身（一个只 `console.log(1)` 的编译产物也是 110 MB），
+剩下 52 MB 才是打进 exe 的宿主 JS。
 
 可执行文件用 `process.execPath` 定位同目录的 `node_modules`，整个 `dist` 可以整体移动。
 
@@ -53,8 +56,11 @@ subprocess runner）会以 `[dsh.exe, lib/xxx.js]` 的形式在磁盘上真实�
 只给宿主用、子进程根本 import 不到的包也算进来（实测声明闭包 45 个包，真实闭包只有 15 个）。
 结果是磁盘 21 个包 / 1090 个文件，而不是之前的 48 个包 / 1436 个文件。
 
-**Markdown 一律保留**：技能和预设按路径读取 `SKILL.md`（`dsh-skill-filesystem`
-会扫描 `assets/*/SKILL.md` 和 `skills/*/SKILL.md`），删掉会让这些能力在运行期读不到文件。
+**Markdown 只保留运行期真的会读的那几种**：技能正文 `SKILL.md`（`dsh-skill-filesystem`
+会扫描 `assets/*/SKILL.md` 和 `skills/*/SKILL.md`），以及 inspector devtools 的
+`descriptions/*.md`（issue 说明）。其余 `.md`（README、CHANGELOG、第三方包的 `doc/`）
+只是文档——代码里即使出现也只是注释里的链接，运行期读不到文件，因此不进分发。
+这一条把嵌入资源从 4262 个文件降到 3532 个（-7 MB）。
 
 ### 关于资产嵌入
 
