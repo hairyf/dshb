@@ -28,6 +28,13 @@ jobs:
       - name: Install
         run: bun install --frozen-lockfile
 
+      # 内置插件注册表按「本机装得上的包」生成，含平台专属条目
+      # （例如 dsh-cua-windows 只在 win32/linux 安装）。提交进仓库的那份
+      # 是在某一个平台上生成的，别的平台 typecheck 会报「找不到模块」。
+      # 所以在每个平台先按本机实际情况重新生成一次。
+      - name: Regenerate the builtin plugin registry
+        run: bun run build:registry
+
       - name: Lint
         run: bun run lint
 

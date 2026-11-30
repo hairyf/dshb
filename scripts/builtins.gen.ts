@@ -140,10 +140,38 @@ for (const spec of [...specs]) {
   typertSpecs.add(`${spec.split('/').slice(0, 2).join('/')}/typert`)
 }
 
+/**
+ * 平台专属包：清单里声明了 os/cpu 限制的包只在对应平台安装。
+ * 生成的注册表要跨平台一致（CI 在三个平台都跑 typecheck），
+ * 所以这里按**声明**过滤，而不是按「本机能否解析」——
+ * 后者会让 Windows 上生成的表带上 dsh-cua-windows，macOS 上 typecheck 就找不到模块。
+ */
+function platformExcluded(spec: string): boolean {
+  const packageName = spec.startsWith('@')
+    ? spec.split('/').slice(0, 2).join('/')
+    : (spec.split('/')[0] ?? spec)
+  const manifestPath = join(root, 'node_modules', ...packageName.split('/'), 'package.json')
+  if (!existsSync(manifestPath))
+    return false
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { os?: string[], cpu?: string[] }
+    if (Array.isArray(manifest.os) && manifest.os.length > 0 && !manifest.os.includes(process.platform))
+      return true
+    if (Array.isArray(manifest.cpu) && manifest.cpu.length > 0 && !manifest.cpu.includes(process.arch))
+      return true
+  }
+  catch {}
+  return false
+}
+
 const resolveFrom = createRequire(INSTALL_ANCHOR)
 const resolvable: string[] = []
 const missing: string[] = []
 for (const spec of [...specs].sort()) {
+  if (platformExcluded(spec)) {
+    missing.push(`${spec}（平台专属，已跳过）`)
+    continue
+  }
   try {
     resolveFrom.resolve(spec)
     resolvable.push(spec)
