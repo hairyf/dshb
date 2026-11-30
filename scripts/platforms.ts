@@ -71,6 +71,14 @@ export const PLATFORM_TARGETS: readonly PlatformTarget[] = [
   },
 ]
 
+/**
+ * 平台包里运行期资源目录名。
+ *
+ * npm/bun 打包时无条件排除任何名为 node_modules 的目录，即使 files 字段显式
+ * 写了也打不进去。所以发布包里改名 runtime，运行期由 preload/install.ts 识别。
+ */
+export const RUNTIME_DIR = 'vendor'
+
 /** 主包名。 */
 export const ROOT_PACKAGE = '@dshb/dsh'
 

@@ -40,7 +40,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: canary
 
       - name: Install
         run: bun install --frozen-lockfile
@@ -89,7 +89,7 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: canary
 
       # Trusted Publisher 要求 npm >= 11.5.1；Node 22 自带 npm 10.x，
       # 而 npm@12 又要求 Node >= 22.22.2，所以直接用 Node 24（自带 npm 11+）。

@@ -15,6 +15,15 @@ import { BUILTIN_PLUGINS as registryBuiltins, LAZY_MODULES as registryLazy } fro
 /** 静态引入的注册表；见下方使用处的说明。 */
 const registry = { BUILTIN_PLUGINS: registryBuiltins, LAZY_MODULES: registryLazy }
 
+/**
+ * 发布包里运行期资源目录名。
+ *
+ * npm/bun 打包时无条件排除任何名为 node_modules 的目录，即使 files 字段显式
+ * 写了也打不进去。所以发布包里改名 vendor，与 scripts/platforms.ts 的
+ * RUNTIME_DIR 保持一致。
+ */
+const VENDOR_DIR = 'vendor'
+
 declare global {
 
   var __DSH_BUILTIN_PLUGINS__: Record<string, () => Promise<unknown>> | undefined
@@ -30,19 +39,48 @@ declare global {
   var __DSH_BUN_EXECUTABLE__: string | undefined
 }
 
-/** 源码模式：本文件在 <项目>/preload 下，项目根的 node_modules 就在上一级。 */
-const sourceRoot = join(import.meta.dir, '..', 'node_modules')
-const isSourceMode = existsSync(join(sourceRoot, '@deepseek-ai', 'dsh', 'package.json'))
+/**
+ * 源码模式判定。
+ *
+ * 不能用 existsSync 探测虚拟路径：编译产物里 import.meta.dir 是 `B:\~BUN\root`，
+ * 而 Bun 对 `~BUN` 下的路径会给出假阳性（不存在的文件也返回 true），
+ * 于是源码分支被误判命中，整个安装根改写被跳过。
+ *
+ * 改为看有没有嵌入资源：有就是编译产物，没有才是源码模式。
+ */
+const embeddedFiles = (Bun as unknown as { embeddedFiles?: { name: string }[] }).embeddedFiles ?? []
+const isSourceMode = embeddedFiles.length === 0
 
 if (!isSourceMode) {
   /** 调试开关：设置 DSH_BUN_DEBUG=1 打印解析轨迹。 */
   const debug = process.env.DSH_BUN_DEBUG === '1'
   // 资源可以随 exe 一起分发（磁盘），也可以被 --asset 嵌进 exe（虚拟文件系统）。
-  // 两者路径形态不同：磁盘上是 <exe 目录>/node_modules，嵌入后是 <虚拟根>/node_modules。
-  // 先看 exe 同目录有没有真包，没有就退回虚拟根——readFileSync / statSync /
-  // createRequire().resolve() 在虚拟根上都能工作，realpath 由 preload/realpath.ts 兜住。
-  const embeddedRoot = fileURLToPath(new URL('./node_modules', import.meta.url))
-  const diskRoot = join(dirname(process.execPath), 'node_modules')
+  // 磁盘上发布包用的是 vendor（npm/bun 打包无条件排除 node_modules）。
+  //
+  // 嵌入根的推导不能写死路径：Bun 的 --asset 会把传入路径原样保留成虚拟路径
+  // （AOT 保留相对项目根的完整前缀，JIT 只保留最后一段），所以这里从
+  // Bun.embeddedFiles 里挑一个已知文件反推它的 node_modules 目录。
+  // 这样构建期传什么路径都不用改，也不需要动真实的 node_modules。
+  const exeDir = dirname(process.execPath)
+  const diskRoot = join(exeDir, VENDOR_DIR)
+  const PROBE = '@deepseek-ai/dsh-web-app/package.json'
+  const embeddedRoot = (() => {
+    const files = (Bun as unknown as { embeddedFiles?: { name: string }[] }).embeddedFiles ?? []
+    for (const file of files) {
+      const name = file.name.replace(/\\/g, '/')
+      const at = name.lastIndexOf(PROBE)
+      if (at < 0)
+        continue
+      // name 形如 <任意前缀>/node_modules/@deepseek-ai/...；取 node_modules 之前的部分。
+      const prefix = name.slice(0, at)
+      const cut = prefix.lastIndexOf('node_modules/')
+      if (cut < 0)
+        continue
+      return fileURLToPath(new URL(`./${prefix.slice(0, cut + 'node_modules'.length)}`, import.meta.url))
+    }
+    // 没有嵌入资源时退回虚拟根下的 node_modules（磁盘模式不会走到这里）。
+    return fileURLToPath(new URL('./node_modules', import.meta.url))
+  })()
   const installRoot = process.env.DSH_BUN_INSTALL_ROOT
     ?? (existsSync(join(diskRoot, '@deepseek-ai', 'dsh', 'package.json'))
       ? diskRoot
@@ -179,7 +217,6 @@ if (!isSourceMode) {
 
   // 内嵌的 .node 释放到临时目录后 dlopen，伴生动态库按 PATH 查找；
   // 把它们放在 exe 同目录并加进 PATH，原生扩展才能加载完整。
-  const exeDir = dirname(process.execPath)
   const pathEntries = (process.env.PATH ?? '').split(pathDelimiter)
   if (!pathEntries.includes(exeDir))
     process.env.PATH = [exeDir, ...pathEntries].join(pathDelimiter)

@@ -10,6 +10,7 @@
 // 源码、sourcemap、类型声明、文档、测试都不进分发目录；一个文件都不剩的包整包跳过。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
+import process from 'node:process'
 import { embedCompanions } from '../preload/patches/embed.ts'
 import { LOAD_PATCH_GROUPS } from '../preload/patches/index.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
@@ -115,8 +116,31 @@ export const ENGINE_PACKAGE = `libreoffice-kit-${process.platform}-${process.arc
 /** 需要整包复制的包：引擎目录里是 exe/dll/字体，扩展名过滤会把它们全剪掉。 */
 export const FULL_COPY: ReadonlySet<string> = new Set(['libreoffice-kit', ENGINE_PACKAGE])
 
-/** 即使只剩清单也必须保留的包：dsh 自身是 profile 的安装锚点。 */
-const ALWAYS_KEPT = new Set(['dsh'])
+/**
+ * bundle 包：只含 cordis.patch.yml 与 lib/index.js，profile 加载时按包名解析，
+ * 缺了 lib 就会报 "cannot resolve profile bundle"。
+ * 它们的 lib 必须完整保留，且清单不能被 keepPackage 当成"只剩 package.json"剔除。
+ */
+const BUNDLE_PACKAGES = new Set([
+  'dsh-base',
+  'dsh-web-app',
+])
+
+/**
+ * 安装锚点包：dsh 自身与两个 bundle。
+ *
+ * 上游 dsh-app-boot 用 `fileURLToPath(new URL('../package.json', import.meta.url))`
+ * 算安装锚点，再用 `createRequire(anchor).resolve.paths()` 从它出发找 bundle。
+ * 编译后 import.meta.url 是虚拟根，所以锚点由 preload/install.ts 改写成磁盘上的
+ * 安装根（exe 同目录的 vendor/）。
+ *
+ * 这意味着 dsh 与 bundle 必须同桌吃饭：都在 vendor/ 里且 lib 完整，
+ * 否则 resolveBundleDir 找不到 dsh-base / dsh-web-app，profile 直接被跳过。
+ */
+export const ANCHOR_PACKAGES: ReadonlySet<string> = new Set(['dsh', ...BUNDLE_PACKAGES])
+
+/** 即使只剩清单也必须保留的包：锚点包缺了 lib 就无法被按包名解析。 */
+const ALWAYS_KEPT = new Set(ANCHOR_PACKAGES)
 
 /**
  * 这些包的 lib/*.js 会被当作子进程脚本启动，必须留在磁盘上。
@@ -130,9 +154,6 @@ const KEEP_LIB_JS = new Set([
   // 且 spawnRunnerInvocation() 用 import.meta.resolve 定位它——编译产物里解析不到，
   // 必须让这个包的真实文件留在磁盘上。
   'dsh-subprocess-local',
-  // dsh 自身是安装锚点：install.ts 用它的 package.json 判断「磁盘上有没有真包」，
-  // 有就优先用磁盘安装根，子进程拿到的才是真实路径。
-  'dsh',
 ])
 
 /**
@@ -159,6 +180,7 @@ export const DISK_ONLY: ReadonlySet<string> = new Set([
   ...FULL_COPY,
   ...KEEP_LIB_JS,
   ...HTTP_ASSET_PACKAGES,
+  ...ANCHOR_PACKAGES,
 ])
 
 /**
@@ -457,8 +479,9 @@ export function stageEmbeddable(
       continue
     for (const relativePath of relativePaths) {
       const destination = join(stage, ...name.split('/'), ...relativePath.split('/'))
-      mkdirSync(dirname(destination), { recursive: true })
-      copyFileSync(join(ROOT, 'node_modules', ...name.split('/'), ...relativePath.split('/')), destination)
+      // 必须走 copyPatched：嵌入区里的 JS 也要带上补丁，否则运行期加载的是
+      // 未改写的原件（install-anchor 等补丁就白打了）。
+      copyPatched(join(ROOT, 'node_modules', ...name.split('/'), ...relativePath.split('/')), destination)
       files += 1
       bytes += statSync(destination).size
     }
@@ -486,14 +509,17 @@ function collect(packageDir: string, fullCopy: boolean, keepLibJs: boolean): str
 
 if (import.meta.main) {
   const SOURCE = join(ROOT, 'node_modules', '@deepseek-ai')
-  const TARGET = join(ROOT, 'dist', 'node_modules', '@deepseek-ai')
+
+  const DIST = join(ROOT, 'dist')
+  const RUNTIME = join(DIST, 'node_modules')
+  const TARGET = join(RUNTIME, '@deepseek-ai')
 
   let packages = 0
   let skipped = 0
   let files = 0
   let bytes = 0
   // 先清空：裁剪规则会随上游变化，留着上一轮的产物会让「已删除」的文件继续分发。
-  rmSync(join(ROOT, 'dist', 'node_modules'), { recursive: true, force: true })
+  rmSync(RUNTIME, { recursive: true, force: true })
   mkdirSync(TARGET, { recursive: true })
 
   // 子进程脚本要真实解析 import，它们的依赖闭包必须原样落到磁盘上。
@@ -516,7 +542,13 @@ if (import.meta.main) {
     }
     const qualified = `@deepseek-ai/${entry.name}`
     const inClosure = closure.has(qualified)
-    const kept = collect(packageDir, FULL_COPY.has(entry.name) || inClosure, KEEP_LIB_JS.has(entry.name))
+    // 锚点包（dsh + bundle）要完整保留 lib：上游按包名解析 bundle，
+    // 缺 lib/index.js 就会报 "cannot resolve profile bundle"。
+    const kept = collect(
+      packageDir,
+      FULL_COPY.has(entry.name) || inClosure,
+      KEEP_LIB_JS.has(entry.name) || ANCHOR_PACKAGES.has(entry.name),
+    )
     if (!keepPackage(entry.name, kept)) {
       skipped += 1
       continue
@@ -538,7 +570,7 @@ if (import.meta.main) {
 
   // 闭包里的非作用域包（yaml / koffi / acorn / birpc …）只给子进程脚本用，
   // 子进程按真实路径解析 import，所以它们必须留在磁盘上。
-  const rootTarget = join(ROOT, 'dist', 'node_modules')
+  const rootTarget = RUNTIME
   for (const name of [...closure].sort()) {
     if (name.startsWith('@'))
       continue
@@ -561,7 +593,7 @@ if (import.meta.main) {
   // 原生扩展的伴生动态库：内嵌的 .node 释放后按 PATH 查找，所以放在 exe 同目录。
   let companions = 0
   for (const source of embedCompanions) {
-    copyFileSync(source, join(ROOT, 'dist', basename(source)))
+    copyFileSync(source, join(DIST, basename(source)))
     companions += 1
   }
 

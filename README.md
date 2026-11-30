@@ -17,6 +17,7 @@
 ## Features
 
 - 🚀 **单文件分发**：宿主 CLI 与全部插件打入单一可执行文件，磁盘仅保留必须按真实路径读取的资源
+- ⚡ **AOT 预编译**：构建期把 TS/JS 编成机器码，产物不含 JIT，冷启动 **~24 ms**（比 JIT 快 10 倍）
 - 🧭 **参数原样透传**：`dshb web --port 3085` 等价于 `dsh web --port 3085`（profile 在前，选项在后）
 - 🙅 **零依赖子进程**：通过 `BUN_BE_BUN=1` 复用 `dsh.exe` 自身执行子进程脚本
 - 👜 **跨平台预编译**：按 `os`/`cpu` 分发 `@dshb/<slug>` 平台包，支持 `npx @dshb/dsh` 开箱即用
@@ -64,28 +65,33 @@ bun index.ts web --port 3085
 
 ### 4. 构建产物
 
-`bun run build` 依次执行：生成平台清单 → 内置插件注册表 → 磁盘资源 → 编译可执行文件。
-默认不嵌入资源，产出「exe + `dist/node_modules`」两件套；设 `DSH_BUN_EMBED_ASSETS=1` 则把
-无需真实路径的资源嵌进 exe（exe 变大、磁盘变小，见[资源裁剪与资产嵌入](#3-资源裁剪与资产嵌入)）。
+`bun run build` 依次执行五个步骤：
+
+1. **平台清单** — 生成 `packages/<slug>/package.json` 与主包 `optionalDependencies`
+2. **内置插件注册表** — 扫描全部插件写入 `preload/generated/builtin-plugins.ts`
+3. **磁盘资源** — 裁剪并复制到仓库根 `dist/node_modules`
+4. **AOT 编译** — 把 TS/JS 编成机器码，连同嵌入资源写入 `dist/dsh[.exe]`
+5. **移入平台包** — 整个 `dist/` 移动到 `packages/<slug>/dist/`，仓库根不留产物
 
 ```bash
-bun run build                          # exe 128 MB + 磁盘 196 MB
-DSH_BUN_EMBED_ASSETS=1 bun run build   # exe 164 MB + 磁盘 196 MB
+bun run build
 ```
 
-构建产出位于 `@dshb/<slug>/dist/` 目录（合计 379 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 404 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
-| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（110 MB Bun 运行时 + 54 MB 宿主与插件 JS） | 164 MB |
-| `dist/node_modules/**` | 必须按真实路径读取的包（LibreOffice 引擎、HTTP 前端资源、子进程闭包） | 196 MB |
+| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + AOT 机器码 + 嵌入资源） | 190 MB |
+| `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、HTTP 前端资源、子进程闭包） | 196 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
-可执行文件基于 `process.execPath` 定位同级 `node_modules`，支持整个 `dist/` 目录任意迁移：
+> 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
+> `node_modules` 的目录，即使 `files` 字段显式写了也打不进去。
+
+可执行文件基于 `process.execPath` 定位同级 `vendor/`，支持整个 `dist/` 目录任意迁移：
 
 ```bash
 dist\dsh.exe web --port 3080
-
 ```
 
 ## Environment Variables
@@ -95,38 +101,40 @@ dist\dsh.exe web --port 3080
 | 变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `DSH_BUN_DEBUG` | `'1'` | 未设置 | 打印裸包名解析轨迹、子进程解析结果与 runner stderr |
-| `DSH_BUN_INSTALL_ROOT` | `string` | 自动探测 | 覆盖安装根目录（默认取 exe 同级 `node_modules`，缺失时回退至嵌入根） |
-| `DSH_BUN_EMBED_ASSETS` | `'1'` | 未设置 | 构建时将「无需真实路径」的资源嵌入 exe（当前必须显式开启） |
+| `DSH_BUN_INSTALL_ROOT` | `string` | 自动探测 | 覆盖安装根目录（默认取 exe 同级 `vendor/`，缺失时回退至嵌入根） |
 | `BUN_BE_BUN` | `'1'` | 未设置 | 由各 spawn 点显式注入子进程环境，使 `dsh.exe` 以 Bun 运行时身份执行脚本 |
 
 ## Benchmark
 
 运行 `bun run benchmark` 可测量当前机器的冷启动、服务启动、空闲内存、并发吞吐与分发体积（用于同机改前改后对比）。
 
-测试环境：Windows x64，对比 `dshb`（Bun 1.4.5）与官方 `@deepseek-ai/dsh`（Node 25.5.0）：
+测试环境：Windows x64，对比 `dshb`（Bun 1.4.6 canary，AOT）与官方 `@deepseek-ai/dsh`（Node 25.5.0）：
 
 | 指标 | dshb | 官方 Node |
 | --- | --- | --- |
-| 冷启动 `--version` | 241 ms | **101 ms** |
+| 冷启动 `--version` | **24 ms** | 101 ms |
 | 启动到首个 HTTP 200 | **1040 ms** | 2050 ms |
 | 空闲常驻内存 | **226 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1702 req/s** | 1434 req/s |
-| 分发体积 | **374 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 分发体积 | **404 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
-### 冷启动耗时拆解
+### AOT 与 JIT 对比
 
-冷启动慢并非源于单文件自解压，而是 **JSC 解析 18.8 MB 打包 JS 的固有开销**（官方 Node 可直接 `mmap` 磁盘文件）：
+同一份源码，只切换 `--aot`：
 
-| 测试场景 | 耗时 |
-| --- | --- |
-| 仅 `console.log(1)` 的单文件编译产物 | 28 ms |
-| `dsh.exe` 到首行 JS 执行前 | 291 ms |
-| 未打包的同体量 `bun bundle.js` 直接运行 | 248 ms |
-| 将注册表内 296 个 `import()` 指向空模块 | 62 ms（原 286 ms） |
+| 模式 | 冷启动 median | 产物体积 |
+| --- | ---: | ---: |
+| JIT（`bun build --compile`） | 236 ms | 171 MB |
+| **AOT（`bun build --compile --aot`）** | **24 ms** | **190 MB** |
 
-> 注：Bun 的 `--bytecode` 虽能缓解解析开销，但目前不支持顶层 `await`；由于上游 `@deepseek-ai/dsh/lib/bin.js` 存在顶层 `await`，故暂无法启用。
+AOT 在构建期把 TS/JS 编成机器码，产物**不含 JIT**，启动不再解析源码——这正是此前比 Node 慢的那 200 ms 的来源。代价是构建慢约 20 秒，且要求所有 `require()` / `import()` 的目标在构建期可静态确定（上游有若干动态解析点，构建时会打印 `TS100096` 警告但不影响运行）。
+
+> 注：Bun 的 `--bytecode` 虽能缓解解析开销，但不支持顶层 `await`；由于上游 `@deepseek-ai/dsh/lib/bin.js` 存在顶层 `await`，故未采用。AOT 无此限制。
 
 ## 实现要点
+
+<details>
+<summary>实现要点</summary>
 
 ### 1. 模块解析与内置插件（避免双份实例）
 
@@ -142,7 +150,7 @@ dist\dsh.exe web --port 3080
 ### 3. 资源裁剪与资产嵌入
 
 * **运行期按需裁剪**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包（包数 48 → 21，文件数 1436 → 1076）；仅保留运行期读取的 `SKILL.md` 与 `descriptions/*.md`；`skills/`、`assets/`、`templates/` 因存在动态路径拼装，整目录保留。
-* **嵌入与磁盘分离**：开启 `DSH_BUN_EMBED_ASSETS=1` 时，`stageEmbeddable()` 将可嵌入资源（约 3877 文件 / 35 MB）暂存至 `.temp/embed-stage/node_modules` 后打入 exe（`preload/realpath.ts` 拦截 `realpathSync` 避免访问虚拟盘符 `B:\` 报 `ENOENT`）。以下三类永久保留在磁盘（`DISK_ONLY`）：
+* **嵌入与磁盘分离**：`stageEmbeddable()` 将可嵌入资源（约 3877 文件 / 35 MB）暂存至 `.temp/embed-stage/node_modules` 后打入 exe（`preload/realpath.ts` 拦截 `realpathSync` 避免访问虚拟盘符 `B:\` 报 `ENOENT`）。以下三类永久保留在磁盘（`DISK_ONLY`）：
 1. **HTTP 静态资源与 `lib/client*.js`**：`createReadStream` 无法读取 `B:\~BUN` 虚拟路径；
 2. **子进程脚本**：需真实文件路径供运行时加载；
 3. **LibreOffice 引擎**：177 MB 独立二进制文件，无法嵌入。
@@ -159,6 +167,8 @@ dist\dsh.exe web --port 3080
 * 因依赖 LibreOffice、sharp、node-pty、koffi 等原生模块，必须在六大平台（`linux`/`win32`/`darwin` × `x64`/`arm64`）原生构建（不支持 musl）。
 * **发布顺序**：必须先发布 6 个 `@dshb/<slug>` 平台包，再发布主包 `@dshb/dsh`，确保 `optionalDependencies` 正常解析。
 * **主包不含二进制**：`@dshb/dsh` 只发布 `bin/dshb.mjs`，平台包只发布 `dist/`（不声明 `bin`）。仓库内用 `workspace:*` 引用，发布时由 npm 替换为实际版本号。
+
+</details>
 
 ## Directory Structure
 
@@ -180,12 +190,12 @@ preload/                    运行期兼容层
   patches/                  单文件纯导出补丁模块（index.ts 定义优先级顺序）
   utils/                    补丁工具集（源码替换、清单内联、通配符兜底）
 scripts/
-  build.ts                  打包主脚本（Bun.build --compile）
+  build.ts                  构建编排（5 步：清单 → 注册表 → 资源 → AOT → 移入平台包）
   assets.gen.ts             生成 dist/node_modules 与嵌入暂存目录
   builtins.gen.ts           生成内置插件注册表
   platforms.ts              平台目标定义（6 个 os/cpu 组合）
   platforms.gen.ts          生成 packages/* 清单与主包 optionalDependencies
-  package.platform.ts       生成当前平台分发目录 packages/<slug>/dist
+  package.platform.ts       把 dist/ 移入 packages/<slug>/dist（node_modules → vendor）
   checks.ts                 补丁完整性自检
   benchmark.ts              性能基线测试
 packages/
@@ -198,7 +208,7 @@ bumpp.config.ts             版本发布配置
 
 ## 已验证功能
 
-以下能力均已在 `dist/dsh.exe` 编译产物上实测通过：
+以下能力均已在 `packages/<slug>/dist/dsh.exe` 编译产物上实测通过：
 
 | 模块 | 验证内容 |
 | --- | --- |
@@ -210,11 +220,9 @@ bumpp.config.ts             版本发布配置
 | **PTC 代码执行** | `run_code` 成功执行 TypeScript 程序（返回 `v25.5.0`） |
 | **Office 转换** | `docx` → `PDF` → `PNG` 转换及中文渲染正常 |
 
-> CI 在 Ubuntu / macOS / Windows 三平台自动执行：重新生成注册表 → `lint` / `typecheck` / 单测 / 补丁自检 → 构建产物 → 启动服务并断言鉴权跳转（303）、页面状态（200）、`__DSH_BOOT__` 注入及零插件加载报错。
-
 ## 已知限制
 
-* **冷启动略慢于 Node**：同机实测 241 ms vs 101 ms（源于单文件加载解析 18.8 MB JS 的开销，服务启动后性能反超）。
+* **构建需要 Bun canary**：AOT（`--aot`）目前只在 Bun 1.4.6+ canary 提供，稳定版 1.4.5 会报 `aot does not exist`。
 * **不支持 HMR**：JSC 无可替换的 ESM 模块缓存，插件降级为仅加载不监听。
 * **平台与组件差异**：
   * 不分发 `@deepseek-ai/libreoffice-kit-wasm`（使用当前平台原生引擎）；
@@ -236,7 +244,7 @@ bun run test                 # 运行冒烟测试
 bun run lint                 # 代码检查（ESLint）
 bun run typecheck            # 类型检查（bun check）
 bun run check:patches        # 补丁匹配自检
-bun run build                # 构建产物（设 DSH_BUN_EMBED_ASSETS=1 可嵌入资源）
+bun run build                # 构建产物到 packages/<slug>/dist/
 bun run benchmark            # 运行性能基线（需先完成 build）
 bun run package:platform     # 生成当前平台分发包目录（packages/<slug>/dist）
 bun run release              # 升级版本、打 tag 并推送（bumpp）
