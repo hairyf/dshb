@@ -121,11 +121,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # download-artifact 把每个 artifact 解到 packages/pkg-<slug>/，改名回 packages/<slug>/。
+          # download-artifact 把每个 artifact 解到 packages/pkg-<slug>/。
+          # 注意目标目录可能已存在（仓库里提交了 packages/<slug>/package.json），
+          # 直接 mv 会变成 packages/<slug>/pkg-<slug>/，所以要显式覆盖。
           for dir in packages/pkg-*/; do
             slug="${dir#packages/pkg-}"
             slug="${slug%/}"
+            rm -rf "packages/$slug"
             mv "$dir" "packages/$slug"
+          done
+          ls -1 packages
+          for dir in packages/*/; do
+            test -d "$dir/dist" || { echo "missing ${dir}dist"; ls -R "$dir" | head -20; exit 1; }
           done
           mkdir -p .release
           for dir in packages/*/; do
