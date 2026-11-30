@@ -60,13 +60,13 @@ jobs:
           test -f "$bin" || { echo "missing $bin"; exit 1; }
           "$bin" --version
 
+      # 用单个目录作为 path：多路径上传会保留各自的相对路径，
+      # 下载后变成 packages/pkg-<slug>/packages/<slug>/... 多一层，打包就打空了。
       - name: Upload the platform package
         uses: actions/upload-artifact@v4
         with:
           name: pkg-${{ matrix.slug }}
-          path: |
-            packages/${{ matrix.slug }}/package.json
-            packages/${{ matrix.slug }}/dist
+          path: packages/${{ matrix.slug }}
           if-no-files-found: error
           retention-days: 1
 
@@ -130,11 +130,24 @@ jobs:
           mkdir -p .release
           for dir in packages/*/; do
             slug="$(basename "$dir")"
-            echo "::group::publish @dshb/$slug"
+            echo "::group::pack @dshb/$slug"
+            # 每个平台包必须带 dist/ 里的二进制；少了就是 artifact 没下载对，
+            # 必须在这里失败，而不是发一个只有 package.json 的空包出去。
+            test -d "$dir/dist" || { echo "missing $dir/dist"; ls -R "$dir"; exit 1; }
+            test -f "$dir/dist/dsh" -o -f "$dir/dist/dsh.exe" || { echo "missing binary in $dir/dist"; ls -R "$dir/dist"; exit 1; }
             (cd "$dir" && bun pm pack --destination "$GITHUB_WORKSPACE/.release" --quiet)
             echo "::endgroup::"
           done
           ls -1 .release
+          # 平台包压缩后至少几十 MB；过小说明 dist/ 没打进去。
+          for tarball in .release/*.tgz; do
+            size=$(stat -c%s "$tarball" 2>/dev/null || stat -f%z "$tarball")
+            if [ "$size" -lt 10000000 ]; then
+              echo "tarball too small ($size bytes): $tarball"
+              tar -tzf "$tarball" | head -20
+              exit 1
+            fi
+          done
           for tarball in .release/*.tgz; do
             echo "::group::npm publish $(basename "$tarball")"
             npm publish "$tarball" --access public --provenance
