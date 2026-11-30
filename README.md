@@ -35,16 +35,23 @@ bun run build
 
 | 路径 | 内容 | 体积 |
 | --- | --- | ---: |
-| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 | 130 MB |
-| `dist/node_modules/**` | 只能按真实路径读取的资源：`package.json`、`cordis.patch.yml`、`lib/client*.js`、前端静态文件、locale、preset、图标、LibreOffice 引擎 | 226 MB |
+| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 | 169 MB |
+| `dist/node_modules/**` | 只能按真实路径读取的资源：`package.json`、`cordis.patch.yml`、`lib/client*.js`、前端静态文件、locale、preset、图标、LibreOffice 引擎 | 193 MB |
 | `dist/*.dll` | 原生扩展的伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 可执行文件用 `process.execPath` 定位同目录的 `node_modules`，整个 `dist` 可以整体移动。
 
-资源目录里 193 MB 是 LibreOffice 引擎（`bin/dsoffice.exe` 一个文件就 177 MB），
-其余 41 MB 才是宿主真正要读的东西。构建时按规则裁剪：源码、测试、TypeScript 声明、
+资源目录里 188 MB 是 LibreOffice 引擎（`bin/dsoffice.exe` 一个文件就 177 MB），
+其余 5 MB 才是宿主真正要读的东西。构建时按规则裁剪：源码、测试、TypeScript 声明、
 sourcemap、C++ 源文件都不进分发；只剩 `package.json` 的包整包剔除。
 每次生成前会先清空目标目录，避免上一轮的残留文件继续分发。
+
+**磁盘只放子进程真正 import 到的包**。三个子进程脚本（PTC worker、沙箱 runner、
+subprocess runner）会以 `[dsh.exe, lib/xxx.js]` 的形式在磁盘上真实运行，它们 import 的
+每个包都必须存在。构建时从这三个入口按**源码里真实出现的 import**（含 `import()` 与
+`createLazyRequire()`）做闭包，而不是按 `package.json` 的 `dependencies`——后者会把大量
+只给宿主用、子进程根本 import 不到的包也算进来（实测声明闭包 45 个包，真实闭包只有 15 个）。
+结果是磁盘 21 个包 / 1090 个文件，而不是之前的 48 个包 / 1436 个文件。
 
 **Markdown 一律保留**：技能和预设按路径读取 `SKILL.md`（`dsh-skill-filesystem`
 会扫描 `assets/*/SKILL.md` 和 `skills/*/SKILL.md`），删掉会让这些能力在运行期读不到文件。

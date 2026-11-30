@@ -9,7 +9,7 @@
 //   - LibreOffice 引擎     整包复制：里面全是 exe/dll/字体，不能按扩展名过滤
 // 源码、sourcemap、类型声明、文档、测试都不进分发目录；一个文件都不剩的包整包跳过。
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join, relative, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { embedCompanions } from '../preload/patches/embed.ts'
 import { LOAD_PATCH_GROUPS } from '../preload/patches/index.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
@@ -174,40 +174,118 @@ const UNUSED_SUBPATHS: Readonly<Record<string, readonly string[]>> = {
 }
 
 /**
- * 子进程脚本的依赖闭包：这些包会以 [node, lib/*.js] 的形式在磁盘上运行，
+ * 子进程会以 [bun, lib/xxx.js] 的形式在磁盘上真实运行这三个脚本。
  * 它们 import 的每个包都必须真实存在，否则启动即报 MODULE_NOT_FOUND。
- * 从入口包出发按 dependencies + peerDependencies 做 BFS。
  */
-const SUBPROCESS_ROOTS = [
-  '@deepseek-ai/dsh-sandbox-windows-acl',
-  '@deepseek-ai/dsh-ptc-runtime-node',
+const SUBPROCESS_ENTRIES = [
+  '@deepseek-ai/dsh-ptc-runtime-node/lib/process.js',
+  '@deepseek-ai/dsh-sandbox-windows-acl/lib/runner.js',
+  '@deepseek-ai/dsh-subprocess-local/lib/runner.js',
 ]
 
-/** 收集子进程入口的完整依赖闭包（包名集合）。 */
-export function subprocessClosure(rootDir: string): Set<string> {
-  const closure = new Set<string>()
-  const queue = [...SUBPROCESS_ROOTS]
-  while (queue.length > 0) {
-    const name = queue.pop() as string
-    if (closure.has(name))
-      continue
-    closure.add(name)
-    let manifest: { dependencies?: Record<string, string>, peerDependencies?: Record<string, string> }
-    try {
-      manifest = JSON.parse(readFileSync(join(rootDir, ...name.split('/'), 'package.json'), 'utf8'))
-    }
-    catch {
-      continue
-    }
-    for (const dependency of [
-      ...Object.keys(manifest.dependencies ?? {}),
-      ...Object.keys(manifest.peerDependencies ?? {}),
-    ]) {
-      if (!closure.has(dependency))
-        queue.push(dependency)
+/** 从源码里抽出所有模块说明符：静态 import/export、动态 import()、createLazyRequire()。 */
+function specifiersOf(code: string): string[] {
+  const found: string[] = []
+  const patterns = [
+    /(?:^|\n)\s*(?:import|export)[^'"]*?from\s*['"]([^'"]+)['"]/g,
+    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /\bcreateLazyRequire\s*\(\s*['"]([^'"]+)['"]/g,
+  ]
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null = pattern.exec(code)
+    while (match !== null) {
+      const specifier = match[1]
+      if (specifier !== undefined)
+        found.push(specifier)
+      match = pattern.exec(code)
     }
   }
-  return closure
+  return found
+}
+
+/** 把说明符解析成磁盘文件；裸包名按 exports/main 映射。 */
+function resolveSpecifier(specifier: string, fromFile: string, rootDir: string): string | undefined {
+  if (specifier.startsWith('.')) {
+    const base = resolve(dirname(fromFile), specifier)
+    for (const candidate of [
+      base,
+      `${base}.js`,
+      join(base, 'index.js'),
+    ]) {
+      if (existsSync(candidate))
+        return candidate
+    }
+    return undefined
+  }
+  if (specifier.startsWith('node:'))
+    return undefined
+  const segments = specifier.split('/')
+  const packageName = specifier.startsWith('@')
+    ? segments.slice(0, 2).join('/')
+    : (segments[0] as string)
+  const subpath = specifier.slice(packageName.length)
+  const packageDir = join(rootDir, ...packageName.split('/'))
+  const manifestPath = join(packageDir, 'package.json')
+  if (!existsSync(manifestPath))
+    return undefined
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    exports?: Record<string, string | Record<string, string>>
+    main?: string
+  }
+  const entry = subpath === ''
+    ? manifest.exports?.['.'] ?? manifest.main ?? 'index.js'
+    : manifest.exports?.[`.${subpath}`]
+  // 条件导出里没有 default 的包（例如 koffi 只有 import/require），
+  // 任取一个已声明的目标即可——这里只用来继续遍历依赖，不决定运行期解析。
+  const target = typeof entry === 'string'
+    ? entry
+    : entry?.default ?? entry?.import ?? entry?.require ?? entry?.node
+  return target === undefined
+    ? undefined
+    : join(packageDir, target)
+}
+
+/**
+ * 收集子进程入口的真实依赖闭包（包名集合）。
+ *
+ * 关键：按**源码里真实出现的 import** 走，而不是按 package.json 的 dependencies。
+ * 后者会把大量只给宿主用、子进程根本 import 不到的包也算进来
+ * （实测声明闭包 45 个包，真实闭包只有 15 个）。
+ * @param rootDir 项目的 node_modules。
+ * @returns 需要留在磁盘上的包名（含作用域前缀）。
+ */
+export function subprocessClosure(rootDir: string): Set<string> {
+  const packages = new Set<string>()
+  const visited = new Set<string>()
+  const walk = (file: string): void => {
+    if (visited.has(file) || !existsSync(file))
+      return
+    visited.add(file)
+    let code: string
+    try {
+      code = readFileSync(file, 'utf8')
+    }
+    catch {
+      return
+    }
+    for (const specifier of specifiersOf(code)) {
+      const next = resolveSpecifier(specifier, file, rootDir)
+      if (next === undefined)
+        continue
+      // 相对路径不是包，只有裸包名才计入磁盘保留集。
+      if (!specifier.startsWith('.') && !specifier.startsWith('node:')) {
+        const segments = specifier.split('/')
+        const packageName = specifier.startsWith('@')
+          ? segments.slice(0, 2).join('/')
+          : (segments[0] as string)
+        packages.add(packageName)
+      }
+      walk(next)
+    }
+  }
+  for (const entry of SUBPROCESS_ENTRIES)
+    walk(join(rootDir, ...entry.split('/')))
+  return packages
 }
 
 /**
