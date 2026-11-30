@@ -68,7 +68,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BIN=$(ls packages/*/dist/dsh packages/*/dist/dsh.exe 2>/dev/null | head -1)
+          # 只找当前平台实际产出的那一个：另一个 glob 不匹配时 ls 会报错。
+          BIN=$(find packages -maxdepth 3 -type f \( -name dsh -o -name dsh.exe \) | head -1)
           test -n "$BIN"
           test -f "$BIN"
           echo "binary: $BIN"
@@ -79,8 +80,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BIN=$(ls packages/*/dist/dsh packages/*/dist/dsh.exe 2>/dev/null | head -1)
+          BIN=$(find packages -maxdepth 3 -type f \( -name dsh -o -name dsh.exe \) | head -1)
           test -n "$BIN"
+          echo "binary: $BIN"
           "$BIN" web --port 3085 --no-open > server.log 2>&1 &
           SERVER_PID=$!
           for _ in $(seq 1 90); do
