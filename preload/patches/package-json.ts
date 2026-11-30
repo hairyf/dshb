@@ -6,7 +6,7 @@ import type { LoadPatch } from '../utils/patch.ts'
 //   1. dsh-app-boot 的 getDshRuntimeVersion()  —— fileURLToPath(new URL("../package.json", ...))
 //   2. 各插件的 createRequire(import.meta.url)("../package.json")
 // 前者内联成版本号字面量，后者内联成清单对象字面量。
-import { inlinePackageManifest, readPackageVersion } from '../utils/manifest.ts'
+import { inlinePackageManifest, readPackageVersion, shimExportsWildcard } from '../utils/manifest.ts'
 import { replaceFunction } from '../utils/source.ts'
 
 const APP_BOOT = /dsh-app-boot[\\/].*\.(?:js|mjs|cjs)$/
@@ -36,5 +36,17 @@ export const runtimeVersion: LoadPatch = {
 export const inlineManifest: LoadPatch = {
   name: 'package-json/inline-manifest',
   filter: ANY_PACKAGE,
-  apply: (code, filePath) => inlinePackageManifest(code, filePath),
+  requires: [
+    // 上游 dsh-client-modules 的资源定位调用；改了实现就说明兜底需要重新审视。
+    'createRequire(record.meta.manifestPath).resolve(',
+  ],
+  apply: (code, filePath) => {
+    // 两个改写必须在同一遍里完成：Bun 只用第一个命中的 onLoad，
+    // 单独开窄 filter 会抢走整个文件，另一个改写就永远不会跑。
+    const inlined = inlinePackageManifest(code, filePath) ?? code
+    const shimmed = shimExportsWildcard(inlined) ?? inlined
+    return shimmed === code
+      ? undefined
+      : shimmed
+  },
 }

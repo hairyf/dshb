@@ -61,6 +61,12 @@ const KEPT_EXTENSIONS = new Set([
   '.svg',
   '.png',
   '.ico',
+  // 前端引导页与品牌图：由 /plugins/<pkg>/assets/* 路由流式返回。
+  '.webp',
+  '.avif',
+  '.jpg',
+  '.jpeg',
+  '.gif',
   '.css',
   '.woff',
   '.woff2',
@@ -122,6 +128,19 @@ const KEEP_LIB_JS = new Set([
 ])
 
 /**
+ * 前端按 HTTP 路由读取静态资源的包。
+ *
+ * dsh-client-modules 用 `createRequire(manifestPath).resolve('<pkg>/assets/<file>')`
+ * 定位文件，再用 `createReadStream(file)` 流式返回。这两步都要求**真实磁盘文件**：
+ * createReadStream 读不到 B:/~BUN 里的嵌入资产，createRequire 也只认真实 node_modules。
+ * 所以带 assets/ 的前端包必须整包留在磁盘上，否则 /plugins/<pkg>/assets/* 一律 404。
+ */
+const HTTP_ASSET_PACKAGES = new Set([
+  'dsh-client-ui-settings-account',
+  'dsh-client-ui-brand-official',
+])
+
+/**
  * 必须留在磁盘上的包：它们要么由真实子进程按磁盘路径启动（PTC worker、沙箱
  * runner），要么是 190 MB 的原生引擎。其余资源都嵌进可执行文件。
  *
@@ -131,6 +150,7 @@ const KEEP_LIB_JS = new Set([
 export const DISK_ONLY: ReadonlySet<string> = new Set([
   ...FULL_COPY,
   ...KEEP_LIB_JS,
+  ...HTTP_ASSET_PACKAGES,
 ])
 
 /**
