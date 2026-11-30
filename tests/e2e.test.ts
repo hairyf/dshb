@@ -110,7 +110,9 @@ describe.skipIf(SKIP)('packaged binary', () => {
       const started = Date.now()
       let url: string | undefined
       let exited: number | null = null
-      void child.exited.then((code) => { exited = code })
+      void child.exited.then((code) => {
+        exited = code
+      })
       while (Date.now() - started < START_TIMEOUT_MS) {
         url = /http:\/\/\S+/.exec(stdout)?.[0]
         if (url !== undefined)
