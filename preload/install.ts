@@ -28,11 +28,21 @@ declare global {
   var __DSH_LAZY_MODULES__: Record<string, unknown> | undefined
 
   var __DSH_BUN_EXECUTABLE__: string | undefined
+
+  var __DSH_PRELOAD__: string | undefined
 }
 
 /** 源码模式：本文件在 <项目>/preload 下，项目根的 node_modules 就在上一级。 */
 const sourceRoot = join(import.meta.dir, '..', 'node_modules')
 const isSourceMode = existsSync(join(sourceRoot, '@deepseek-ai', 'dsh', 'package.json'))
+
+if (isSourceMode) {
+  // PTC worker 以 `bun <process.js>` 启动，只能靠 cwd 发现 bunfig.toml 里的 preload。
+  // worker 的 cwd 是 agent 工作目录，未必是项目根；找不到 bunfig 就会漏掉补丁，
+  // process.js 的 node:module 导入随即抛 SyntaxError 并立即退出。
+  // 记下 preload 入口的绝对路径，由 ptc-launch 补丁在启动参数里显式注入。
+  globalThis.__DSH_PRELOAD__ = join(import.meta.dir, 'index.ts')
+}
 
 if (!isSourceMode) {
   /** 调试开关：设置 DSH_BUN_DEBUG=1 打印解析轨迹。 */

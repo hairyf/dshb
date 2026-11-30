@@ -13,6 +13,12 @@ export interface LoadPatch {
    * 功能缺失的可执行文件。
    */
   readonly requires?: readonly string[]
+  /**
+   * 只在构建期生效，运行期（preload/plugins.ts）不注册。
+   * 运行期 onLoad 返回的 contents 一律按 ESM 解析，命中 CJS 文件会丢掉导出；
+   * 只服务于打包产物的补丁（内嵌 .node、改写 __dirname 等）必须跳过运行期。
+   */
+  readonly buildOnly?: boolean
   /** 返回改写后的源码；返回 undefined 表示该文件不需要改动。 */
   apply: (code: string, filePath: string) => string | undefined
 }

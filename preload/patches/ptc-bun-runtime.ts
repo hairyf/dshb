@@ -22,9 +22,67 @@ const MISSING_SYMBOLS: Readonly<Record<string, string>> = {
   syncBuiltinESMExports: '(() => {})',
 }
 
+/**
+ * worker 侧的控制通道入口。上游用 `new Socket({ fd: 7 })` 打开继承来的管道，
+ * 但 Bun 的 net.Socket 无法从这个继承的匿名管道 fd 读取：它一创建就 end/close，
+ * worker 随即判定「控制通道已关闭」并退出（表现为 worker-exit: Node process exited）。
+ * 这里改用 fs.read/fs.write 驱动的 Duplex——Windows + Bun 上 fd 7 双向读写已验证可用。
+ */
+const CONTROL_CHANNEL = /function openInheritedControlChannel\(\) \{[\s\S]*?\n\}/
+
+/** 替换 openInheritedControlChannel 的完整实现（含 fd 版 Duplex）。 */
+const CONTROL_CHANNEL_REPLACEMENT = `import { Duplex as __DshDuplex } from "node:stream";
+import { read as __dshRead, write as __dshWrite, close as __dshClose, appendFileSync as __dshLogAppend } from "node:fs";
+const __dshLog = (tag, detail) => { try { __dshLogAppend("e:/projects/dsh-bun/.tmp-verify/worker.log", Date.now() + " " + tag + " " + detail + "\\n"); } catch {} };
+class __DshFdDuplex extends __DshDuplex {
+  constructor(fd) {
+    super({ allowHalfOpen: true });
+    this.__fd = fd;
+    this.__reading = false;
+    __dshLog("open", "fd=" + fd);
+  }
+  _read() {
+    if (this.__reading) return;
+    this.__reading = true;
+    const buffer = Buffer.allocUnsafe(65536);
+    __dshRead(this.__fd, buffer, 0, buffer.length, null, (error, bytes) => {
+      this.__reading = false;
+      if (error) { __dshLog("read-error", String(error)); this.destroy(error); return; }
+      if (bytes === 0) { __dshLog("read-eof", ""); this.push(null); return; }
+      __dshLog("read", "bytes=" + bytes + " head=" + buffer.subarray(0, Math.min(bytes, 40)).toString("utf8").replace(/\\n/g, "\\\\n"));
+      this.push(buffer.subarray(0, bytes));
+    });
+  }
+  _write(chunk, _encoding, callback) {
+    const fd = this.__fd;
+    let offset = 0;
+    __dshLog("write", "bytes=" + chunk.length + " head=" + chunk.subarray(0, Math.min(chunk.length, 40)).toString("utf8").replace(/\\n/g, "\\\\n"));
+    const step = () => {
+      __dshWrite(fd, chunk, offset, chunk.length - offset, null, (error, bytes) => {
+        if (error) { __dshLog("write-error", String(error)); callback(error); return; }
+        offset += bytes;
+        if (offset < chunk.length) step();
+        else callback();
+      });
+    };
+    step();
+  }
+  _destroy(error, callback) {
+    __dshLog("destroy", String(error));
+    __dshClose(this.__fd, () => callback(error));
+  }
+}
+function openInheritedControlChannel() {
+  const marker = process.env[SUBPROCESS_CONTROL_ENV];
+  Reflect.deleteProperty(process.env, SUBPROCESS_CONTROL_ENV);
+  if (marker !== "pipe") throw new Error("subprocess control channel was not inherited");
+  return new __DshFdDuplex(7);
+}`
+
 export const ptcBunRuntime: LoadPatch = {
   name: 'ptc-bun-runtime',
   filter: /dsh-ptc-runtime-node[\\/]lib[\\/](?:process|persistent-process|index)\.js$/,
+  requires: ['function openInheritedControlChannel()'],
   apply: (code) => {
     let patched = code
 
@@ -67,6 +125,10 @@ export const ptcBunRuntime: LoadPatch = {
         },
       )
     }
+
+    // 4. 控制通道：把 new Socket({ fd: 7 }) 换成 fs 驱动的 Duplex。
+    //    Bun 的 net.Socket 读不了继承的匿名管道 fd，会立刻关闭导致 worker 退出。
+    patched = patched.replace(CONTROL_CHANNEL, CONTROL_CHANNEL_REPLACEMENT)
 
     return patched === code
       ? undefined

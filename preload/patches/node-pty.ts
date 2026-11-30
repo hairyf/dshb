@@ -26,6 +26,8 @@ const REPLACEMENT = `const __dshNodePtyDir = (() => {
 export const nodePtyNative: LoadPatch = {
   name: 'node-pty/native-path',
   filter: /node-pty[\\/]lib[\\/]utils\.js$/,
+  // 替换源码是 CJS（require / __dirname），只在打包时用；运行期按 ESM 解析会丢导出。
+  buildOnly: true,
   requires: ['function loadNativeModule('],
   apply: (code) => {
     const patched = code.replace(ORIGINAL, REPLACEMENT)

@@ -115,8 +115,83 @@ export const ENGINE_PACKAGE = `libreoffice-kit-${process.platform}-${process.arc
 /** 需要整包复制的包：引擎目录里是 exe/dll/字体，扩展名过滤会把它们全剪掉。 */
 export const FULL_COPY: ReadonlySet<string> = new Set(['libreoffice-kit', ENGINE_PACKAGE])
 
-/** 即使只剩清单也必须保留的包：dsh 自身是 profile 的安装锚点。 */
-const ALWAYS_KEPT = new Set(['dsh'])
+/**
+ * bundle 包：带 cordis.patch.yml 的包，profile 按包名解析它们来组装插件树。
+ *
+ * 判据是文件本身而不是硬编码名单：上游随时会新增 bundle（例如
+ * dsh-client-ui-connectors），写死名单会让新 bundle 静默缺失。
+ * 缺了 lib 就报 "cannot resolve profile bundle"，profile 被跳过。
+ *
+ * @param rootDir 项目的 node_modules。
+ * @returns bundle 包名（不含作用域前缀）。
+ */
+function bundlePackages(rootDir: string): Set<string> {
+  const names = new Set<string>()
+  const scope = join(rootDir, '@deepseek-ai')
+  if (!existsSync(scope))
+    return names
+  for (const entry of readdirSync(scope, { withFileTypes: true })) {
+    if (!entry.isDirectory())
+      continue
+    if (existsSync(join(scope, entry.name, 'cordis.patch.yml')))
+      names.add(entry.name)
+  }
+  return names
+}
+
+/**
+ * bundle patch 里 insert 的插件名。
+ *
+ * profile 组装时按包名逐个解析这些插件（resolveBundleDir → 磁盘查找）。
+ * 它们不在 vendor 里就会落到别处的旧副本，触发
+ * `Plugin @deepseek-ai/dsh-session@0.2.2-rc.1 is incompatible with dsh 0.2.3-alpha.3`
+ * 这类版本错配，插件被禁用、依赖它的服务全部拿不到。
+ *
+ * @param rootDir 项目的 node_modules。
+ * @param bundles bundle 包名。
+ * @returns patch 引用的包名（不含作用域前缀）。
+ */
+function bundlePluginPackages(rootDir: string, bundles: ReadonlySet<string>): Set<string> {
+  const names = new Set<string>()
+  const scope = join(rootDir, '@deepseek-ai')
+  for (const bundle of bundles) {
+    const patchFile = join(scope, bundle, 'cordis.patch.yml')
+    if (!existsSync(patchFile))
+      continue
+    const text = readFileSync(patchFile, 'utf8')
+    for (const match of text.matchAll(/name:\s*['"]?(@deepseek-ai\/[^\s'"#]+)['"]?/g)) {
+      const spec = match[1]
+      if (spec === undefined)
+        continue
+      // 去掉子路径导出（dsh-plugin-manager/tools -> dsh-plugin-manager）。
+      const parts = spec.split('/')
+      const name = parts[1]
+      if (name !== undefined)
+        names.add(name)
+    }
+  }
+  return names
+}
+
+/**
+ * 安装锚点包：dsh 自身、全部 bundle，以及 bundle patch 引用的插件。
+ *
+ * 上游 dsh-app-boot 用 `createRequire(安装锚点).resolve.paths()` 从 dsh 的
+ * package.json 出发按包名找 bundle，再按包名解析 patch 里的每个插件。
+ * 这意味着它们必须**同桌吃饭**：都在 vendor/ 里且 lib 完整，否则
+ * 要么 bundle 被跳过，要么插件解析到旧副本被禁用——服务能起，但 Web UI
+ * 与核心插件全没。
+ */
+const BUNDLE_DIR = join(import.meta.dir, '..', 'node_modules')
+const BUNDLES = bundlePackages(BUNDLE_DIR)
+export const ANCHOR_PACKAGES: ReadonlySet<string> = new Set([
+  'dsh',
+  ...BUNDLES,
+  ...bundlePluginPackages(BUNDLE_DIR, BUNDLES),
+])
+
+/** 即使只剩清单也必须保留的包：锚点包缺了 lib 就无法被按包名解析。 */
+const ALWAYS_KEPT = new Set(ANCHOR_PACKAGES)
 
 /**
  * 由 exe 内的主模块按裸包名 require、且带原生二进制的包。
@@ -143,9 +218,9 @@ const KEEP_LIB_JS = new Set([
   // 且 spawnRunnerInvocation() 用 import.meta.resolve 定位它——编译产物里解析不到，
   // 必须让这个包的真实文件留在磁盘上。
   'dsh-subprocess-local',
-  // dsh 自身是安装锚点：install.ts 用它的 package.json 判断「磁盘上有没有真包」，
-  // 有就优先用磁盘安装根，子进程拿到的才是真实路径。
-  'dsh',
+  // 锚点包：install.ts 用 dsh 的 package.json 判断「磁盘上有没有真包」，
+  // 上游再从它出发按包名找 bundle，所以三者的 lib 都要完整保留。
+  ...ANCHOR_PACKAGES,
 ])
 
 /**

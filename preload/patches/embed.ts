@@ -192,6 +192,8 @@ export const embedPatches: readonly LoadPatch[] = TARGETS.flatMap((target) => {
     {
       name: `embed/${target.name}`,
       filter: target.filter,
+      // 替换源码是 CJS（module.exports / require），只在打包时用；运行期按 ESM 解析会丢导出。
+      buildOnly: true,
       apply: code => target.render?.(code, binary) ?? `module.exports = require(${JSON.stringify(binary)});`,
     },
   ]

@@ -38,7 +38,7 @@ async function runGenerator(script: string, index: number): Promise<void> {
     // 步骤编号要显式传给子进程：process.env 是快照，父进程后续的修改不会自动同步。
     env: {
       ...process.env,
-      DSHB_BUILD_STEPS: '4',
+      DSHB_BUILD_STEPS: '5',
       DSHB_BUILD_STEP: String(index - 1),
     },
     stdout: 'inherit',
@@ -54,14 +54,14 @@ async function runGenerator(script: string, index: number): Promise<void> {
 if (import.meta.main) {
   const started = Date.now()
   const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }
-  beginBuild(4, version)
+  beginBuild(5, version)
 
   await runGenerator('platforms.gen.ts', 1)
   await runGenerator('builtins.gen.ts', 2)
   await runGenerator('assets.gen.ts', 3)
 
   // 前三步在子进程里跑，父进程的计数器还是 0，这里显式对齐到第 4 步。
-  process.env.DSHB_BUILD_STEPS = '4'
+  process.env.DSHB_BUILD_STEPS = '5'
   process.env.DSHB_BUILD_STEP = '3'
   step('Binary & Patches', 'binary')
 
@@ -106,5 +106,10 @@ if (import.meta.main) {
 
   const size = statSync(OUTFILE).size
   ok(`Output binary: ${OUTFILE.slice(ROOT.length + 1)} (${mb(size)}, ${((Date.now() - buildStarted) / 1000).toFixed(1)}s)`)
+
+  // 最后一步：把整个 dist/ 移进平台包，仓库根不再留下产物。
+  process.env.DSHB_BUILD_STEP = '4'
+  await runGenerator('package.platform.ts', 5)
+
   endBuild(started)
 }

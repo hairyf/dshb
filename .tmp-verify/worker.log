@@ -1,0 +1,7 @@
+1796055072933 open fd=7
+1796055072935 write bytes=30 head={"m":"ready","a":[5],"t":"q"}\n
+1796055072939 read bytes=241 head={"m":"run","a":["E:\\projects\\dsh-bun",
+1796055072945 write bytes=33 head={"m":"log","a":["42\n"],"t":"q"}\n
+1796055072946 write bytes=45 head={"t":"s","i":"Dr-YEgwTmHIzAgJfvvB4L","r"
+1796055072946 read-eof 
+1796055072946 destroy null

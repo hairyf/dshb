@@ -10,8 +10,10 @@ import { inlinePackageManifest, readPackageVersion, shimExportsWildcard } from '
 import { replaceFunction } from '../utils/source.ts'
 
 const APP_BOOT = /dsh-app-boot[\\/].*\.(?:js|mjs|cjs)$/
-// 覆盖任意包的 lib：第三方插件（如 dsh-neartoken）同样会读自己的 ../package.json。
-const ANY_PACKAGE = /node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+[\\/]lib[\\/].*\.(?:js|mjs|cjs)$/
+// 只覆盖 @deepseek-ai 的 lib：运行期 onLoad 返回的 contents 一律按 ESM 解析，
+// 命中第三方 CJS 依赖（hosted-git-info、@babel/code-frame、ipaddr.js 等）会丢掉导出。
+// 第三方插件从磁盘按真实 import.meta.url 加载，不需要内联清单。
+const ANY_PACKAGE = /node_modules[\\/]@deepseek-ai[\\/][^\\/]+[\\/]lib[\\/].*\.(?:js|mjs|cjs)$/
 
 /** 把 getDshRuntimeVersion() 换成构建期读到的版本号。 */
 export const runtimeVersion: LoadPatch = {
