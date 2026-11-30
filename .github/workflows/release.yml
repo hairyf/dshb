@@ -1,5 +1,78 @@
-# 发布流程：先发平台包（供主包 optionalDependencies 解析），再发主包。
-  # 使用 bun pm pack 解析 workspace:* 协议，再交由 npm publish --provenance 发布（bun 暂不支持 provenance）。
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions: {}
+
+jobs:
+  # 每个平台原生构建自己的产物。不能交叉编译：libreoffice 引擎、sharp、
+  # node-pty、koffi 都是平台原生模块，交叉编译拿不到对应产物。
+  #
+  # 不支持 musl：上游没有 musl 版 libreoffice 引擎，office 能力会缺失。
+  build:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            slug: linux-x64
+          - os: ubuntu-24.04-arm
+            slug: linux-arm64
+          - os: windows-latest
+            slug: win32-x64
+          - os: windows-11-arm
+            slug: win32-arm64
+          # macos-13 已于 2025-12-04 退役；Intel 构建改用 macos-15-intel，
+          # 这是 GitHub 最后一个 x86_64 macOS 镜像（支持到 2027-08）。
+          - os: macos-15-intel
+            slug: darwin-x64
+          - os: macos-latest
+            slug: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      # build 的最后一步已经把 dist/ 移进 packages/<slug>/dist/。
+      - name: Build
+        run: bun run build
+
+      - name: Smoke the packaged binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          slug="${{ matrix.slug }}"
+          if [[ "$slug" == win32-* ]]; then bin="packages/$slug/dist/dsh.exe"; else bin="packages/$slug/dist/dsh"; fi
+          test -f "$bin" || { echo "missing $bin"; exit 1; }
+          "$bin" --version
+
+      # 用单个目录作为 path：多路径上传会保留各自的相对路径，
+      # 下载后变成 packages/pkg-<slug>/packages/<slug>/... 多一层，打包就打空了。
+      - name: Upload the platform package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.slug }}
+          path: packages/${{ matrix.slug }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # 用 bun pm pack 打包：它会自动把 workspace:* 解析成实际版本号，
+  # 再把 tarball 交给 npm publish --provenance —— Trusted Publisher 需要 OIDC provenance，
+  # 而 bun publish 目前不支持 --provenance。
+  #
+  # 顺序：平台包先发（主包的 optionalDependencies 要能解析到它们），再发主包。
   publish:
     needs: build
     timeout-minutes: 40
@@ -14,109 +87,119 @@
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: ${{ env.BUN_VERSION }}
+          bun-version: latest
 
-      # Trusted Publisher 要求 npm >= 11.5.1（Node 24 默认自带）。
-      # 故意不配置 registry-url：否则 setup-node 写入的空 NODE_AUTH_TOKEN 占位符会覆盖 OIDC 鉴权并导致 404。
+      # Trusted Publisher 要求 npm >= 11.5.1；Node 22 自带 npm 10.x，
+      # 而 npm@12 又要求 Node >= 22.22.2，所以直接用 Node 24（自带 npm 11+）。
+      # 不设 registry-url：那会让 setup-node 写一个带 `_authToken=${NODE_AUTH_TOKEN}`
+      # 的 .npmrc，而该变量在 OIDC 流程里是空占位符，npm 会当成本地凭据优先使用，
+      # 于是绕过 Trusted Publisher，PUT 直接 404（provenance 却已签名成功，很有迷惑性）。
       - name: Setup Node.js
         uses: actions/setup-node@v5
         with:
           node-version: 24
 
-      - name: Verify OIDC & npm toolchain
+      # 版本不够时 npm 不会尝试 OIDC，直接报 ENEEDAUTH，这里显式断言。
+      - name: Verify the OIDC toolchain
         shell: bash
         run: |
           set -euo pipefail
           node --version
-          npm_ver=$(npm --version)
-          echo "npm version: $npm_ver"
+          npm --version
+          # npm 需要这两个变量才能请求 OIDC token；缺一个就会静默退回匿名发布。
+          test -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" || { echo "missing ACTIONS_ID_TOKEN_REQUEST_URL"; exit 1; }
+          test -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" || { echo "missing ACTIONS_ID_TOKEN_REQUEST_TOKEN"; exit 1; }
+          echo "OIDC request endpoint present"
+          # 低于 11.5.1 的 npm 不支持 trusted publishing。
+          node -e "
+            const [major, minor, patch] = require('node:child_process')
+              .execSync('npm --version').toString().trim().split('.').map(Number);
+            const ok = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
+            if (!ok) { console.error('npm too old for trusted publishing'); process.exit(1); }
+            console.log('npm supports trusted publishing');
+          "
 
-          # 校验 OIDC 环境变量，防止静默退回匿名发布
-          : "${ACTIONS_ID_TOKEN_REQUEST_URL:?Missing ACTIONS_ID_TOKEN_REQUEST_URL}"
-          : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?Missing ACTIONS_ID_TOKEN_REQUEST_TOKEN}"
-
-          # 校验 npm >= 11.5.1
-          if [ "$(printf '%s\n11.5.1\n' "$npm_ver" | sort -V | head -n1)" != "11.5.1" ]; then
-            echo "Error: npm >= 11.5.1 is required for trusted publishing"
-            exit 1
-          fi
-
-      - name: Download platform packages
+      - name: Download all platform packages
         uses: actions/download-artifact@v4
         with:
           pattern: pkg-*
           path: packages
 
-      - name: Unpack & organize platform packages
+      - name: Publish the platform packages
         shell: bash
         run: |
           set -euo pipefail
-          # 显式删除仓库自带的空壳目录，防止 mv 产生 packages/<slug>/pkg-<slug>/ 嵌套
+          # download-artifact 把每个 artifact 解到 packages/pkg-<slug>/。
+          # 注意目标目录可能已存在（仓库里提交了 packages/<slug>/package.json），
+          # 直接 mv 会变成 packages/<slug>/pkg-<slug>/，所以要显式覆盖。
           for dir in packages/pkg-*/; do
             slug="${dir#packages/pkg-}"
             slug="${slug%/}"
             rm -rf "packages/$slug"
             mv "$dir" "packages/$slug"
           done
-
-      - name: Verify & pack platform packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p .release
-
+          ls -1 packages
           for dir in packages/*/; do
-            slug=$(basename "$dir")
-            echo "::group::Pack @dshb/$slug"
-
-            if [ ! -f "$dir/dist/dsh" ] && [ ! -f "$dir/dist/dsh.exe" ]; then
-              echo "Error: Missing binary in $dir/dist"
-              ls -la "$dir"
-              exit 1
-            fi
-
+            test -d "$dir/dist" || { echo "missing ${dir}dist"; ls -R "$dir" | head -20; exit 1; }
+          done
+          mkdir -p .release
+          for dir in packages/*/; do
+            slug="$(basename "$dir")"
+            echo "::group::pack @dshb/$slug"
+            # 每个平台包必须带 dist/ 里的二进制；少了就是 artifact 没下载对，
+            # 必须在这里失败，而不是发一个只有 package.json 的空包出去。
+            test -d "$dir/dist" || { echo "missing $dir/dist"; ls -R "$dir"; exit 1; }
+            test -f "$dir/dist/dsh" -o -f "$dir/dist/dsh.exe" || { echo "missing binary in $dir/dist"; ls -R "$dir/dist"; exit 1; }
             (cd "$dir" && bun pm pack --destination "$GITHUB_WORKSPACE/.release" --quiet)
             echo "::endgroup::"
           done
-
-      - name: Publish platform packages
-        shell: bash
-        run: |
-          set -euo pipefail
-          # 支持重跑跳过已发布版本
+          ls -1 .release
+          # 平台包压缩后至少几十 MB；过小说明 dist/ 没打进去。
+          for tarball in .release/*.tgz; do
+            size=$(stat -c%s "$tarball" 2>/dev/null || stat -f%z "$tarball")
+            if [ "$size" -lt 10000000 ]; then
+              echo "tarball too small ($size bytes): $tarball"
+              tar -tzf "$tarball" | head -20
+              exit 1
+            fi
+          done
+          # Trusted Publisher 若启用了 staged publishing，npm publish 会把版本送进
+          # 暂存区（需要人工 npm stage approve 才正式上线）；未启用时它就是直接发布。
+          # 两种配置都用同一条命令，行为由 npmjs.com 上的设置决定。
+          # 重跑 workflow 时平台包可能已发布；npm 没有 --tolerate-republish 这个 CLI 选项，
+          # 这里按目录里的清单判断：版本已在 registry 上就跳过，让主包继续发布。
           for dir in packages/*/; do
             slug=$(basename "$dir")
             pkg=$(node -p "require('./${dir}package.json').name")
             version=$(node -p "require('./${dir}package.json').version")
-
             if npm view "$pkg@$version" version >/dev/null 2>&1; then
-              echo "$pkg@$version already published, skipping..."
+              echo "$pkg@$version already published, skipping"
               continue
             fi
-
-            tarball=$(ls .release/*"$slug"*.tgz 2>/dev/null | head -n1)
-            test -n "$tarball" || { echo "Error: No tarball found for $slug"; exit 1; }
-
-            echo "::group::Publish $(basename "$tarball")"
+            tarball=$(ls .release/*"$slug"*.tgz 2>/dev/null | head -1)
+            test -n "$tarball" || { echo "no tarball for $slug"; ls -1 .release; exit 1; }
+            echo "::group::npm publish $(basename "$tarball")"
             npm publish "$tarball" --access public --provenance
             echo "::endgroup::"
           done
 
-      - name: Pack & publish root package
+      - name: Publish the root package
         shell: bash
         run: |
           set -euo pipefail
-          # 使用独立目录隔离主包与平台包产物，防止通配符重复发布引发 409 冲突
-          rm -rf .release-root && mkdir -p .release-root
+          # 用独立目录：上一步的 .release 里还留着 6 个平台包 tarball，
+          # 复用同一个目录会让这里的通配符把它们再发一遍（第一个就撞 409）。
+          rm -rf .release-root
+          mkdir -p .release-root
           bun pm pack --destination .release-root --quiet
-
+          ls -1 .release-root
           for tarball in .release-root/*.tgz; do
-            echo "::group::Publish $(basename "$tarball")"
+            echo "::group::npm publish $(basename "$tarball")"
             npm publish "$tarball" --access public --provenance
             echo "::endgroup::"
           done
 
-      - name: Create GitHub Release
+      - name: Create the GitHub release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
