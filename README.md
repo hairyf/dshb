@@ -2,6 +2,11 @@
 
 在 Bun（JavaScriptCore）上运行 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)，并打包成可执行文件。
 
+[![CI](https://github.com/hairyf/dsh-bun/actions/workflows/ci.yml/badge.svg)](https://github.com/hairyf/dsh-bun/actions/workflows/ci.yml)
+
+上游 dsh 需要 Node.js + pnpm 和一份 800 MB 以上的 `node_modules`。dshb 把这些换成
+一个可执行文件加一份磁盘资源目录，两者一起移动即可运行，目标机器不需要 Node、pnpm 或 Bun。
+
 ## 直接运行
 
 ```bash
@@ -43,6 +48,7 @@ dist\dsh.exe web --port 3080
 ## 目录
 
 ```
+index.ts                    CLI 入口：引入 preload，然后交给 dsh
 preload/                    运行期兼容层
   toString.ts               preload：原生函数 toString 归一
   undici.ts                 preload：补齐 Dispatcher.close/destroy
@@ -75,8 +81,12 @@ scripts/
   assets.gen.ts             生成 dist/node_modules 资源目录
   builtins.gen.ts           生成内置插件注册表
   checks.ts                 补丁自检
+  benchmark.ts              性能基线
 tests/
   smoke.test.ts             关键逻辑冒烟测试
+.github/workflows/
+  ci.yml                    三平台矩阵：lint / typecheck / test / 构建 / 启动验证
+  release.yml               tag 触发发布
 ```
 
 ## 为什么需要内置插件注册表
@@ -103,16 +113,20 @@ bun run release        # bumpp：升版本、打 tag、推送
 它只测量、不判定：数值随机器差异很大，用途是同一台机器上改前改后对比，
 以及确认打包没有引入数量级退化。
 
-本机（Windows x64，Bun 1.4.5）的一次实测：
+本机（Windows x64，Bun 1.4.5）实测，对照同机官方 `@deepseek-ai/dsh`（Node 25.5.0）：
 
-| 指标 | 实测 |
-| :--- | ---: |
-| 冷启动 `--version` | 404 ms |
-| 启动到首个 HTTP 200 | 1987 ms |
-| 空闲常驻内存 | 236 MB |
-| 并发吞吐 | 1662 req/s（200 并发） |
-| 可执行文件 | 129 MB |
-| 磁盘资源 | 236 MB |
+| 指标 | dshb | 官方 |
+| :--- | ---: | ---: |
+| 冷启动 `--version` | 311 ms | **101 ms** |
+| 启动到首个 HTTP 200 | **1193 ms** | 2050 ms |
+| 空闲常驻内存 | **226 MB** | 295 MB |
+| 并发吞吐（200 并发） | **1702 req/s** | 1434 req/s |
+| 分发体积 | **366 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+
+冷启动的差距来自打包形态本身：一个只 `console.log(1)` 的编译产物启动 28 ms，
+而 `dsh.exe` 到第一行 JS 执行前要 291 ms —— 那 300 ms 是 Bun 启动时解压 130 MB
+自解压 payload 的开销，与 preload、补丁无关。官方走普通 `node bin.js`，Node 直接
+mmap 磁盘上的 `.js`，没有解压步骤。服务侧的启动、内存、吞吐则都是 dshb 更好。
 
 ### 升级 dsh 之后
 
@@ -140,8 +154,14 @@ bun run check:patches
 | PTC | `run_code` 真实执行 TypeScript 程序 |
 | Office | docx → PDF → PNG，中文渲染正常 |
 
+CI 在 ubuntu / macOS / Windows 三平台上跑 lint、typecheck、单测、补丁自检、
+构建，然后启动编译产物并断言：带 token 的 URL 回 303、带 cookie 取页面回 200、
+页面里含 `__DSH_BOOT__`、启动日志里没有插件加载失败。
+
 ## 已知限制
 
+- **冷启动比原生 Node 慢约 3 倍**（311 ms vs 101 ms）。这是 Bun 单文件自解压的固有成本，
+  见上面「性能基线」。服务启动后两者差距消失，dshb 反而更快。
 - **PTC 与沙箱 runner 需要系统里装 Node.js ≥ 22**。它们依赖 `module.registerHooks`，
   那是 Node 独有 API，Bun/JSC 没有实现。启动时会自动探测（`PATH`、常见安装位置、
   `DSH_PTC_NODE` 环境变量）；找不到时 PTC 不可用，其余功能不受影响。
