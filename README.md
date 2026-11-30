@@ -76,12 +76,12 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 420 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 414 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
 | `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 嵌入资源） | 129 MB |
-| `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、bundle 及其插件、子进程闭包、原生模块） | 273 MB |
+| `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、bundle 及其插件、子进程闭包、原生模块） | 267 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 > 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
@@ -111,11 +111,11 @@ dist\dsh.exe web --port 3080
 
 | 指标 | dshb | 官方 Node |
 | --- | --- | --- |
-| 冷启动 `--version` | 276 ms | **101 ms** |
+| 冷启动 `--version` | 241 ms | **101 ms** |
 | 启动到首个 HTTP 200 | **1040 ms** | 2050 ms |
 | 空闲常驻内存 | **226 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1702 req/s** | 1434 req/s |
-| 分发体积 | **420 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 分发体积 | **414 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
 ### 冷启动耗时拆解
 
@@ -130,15 +130,54 @@ dist\dsh.exe web --port 3080
 
 > 注：Bun 的 `--bytecode` 虽能缓解解析开销，但不支持顶层 `await`；由于上游 `@deepseek-ai/dsh/lib/bin.js` 存在顶层 `await`，故未采用。
 
-### 为什么不用 AOT
+### 构建选项评估：为什么这些都用不了
 
-Bun 1.4.6 canary 的 `--aot` 能把冷启动压到 **24 ms**（快 10 倍），但**与本项目不兼容**：
+Bun 提供了几个能显著改变启动速度或体积的编译选项。以下每一项都实测过，结论是**当前都用不了**，原因记录在此避免重复测量。
+
+#### AOT（`--aot` / `bun compile`）
+
+冷启动能压到 **24 ms**（快 10 倍），但**与本项目不兼容**：
 
 dsh 的子进程（PTC worker、沙箱 runner、子进程 runner）靠 `BUN_BE_BUN=1` 让 exe 以 Bun 运行时身份执行磁盘上的脚本。AOT 产物不含 Bun 命令行，设置该变量直接报
 `BUN_BE_BUN is set, but this executable doesn't include the Bun command line` 并退出 70——
 `pwsh` / `glob` / `grep` / `run_code` 全部不可用。
 
-上游修复（[oven-sh/bun#48041](https://github.com/oven-sh/bun/pull/48041)）仍是 draft，且需要 `trim: { allow: ["run"] }`。在它落地前只能用 JIT 构建。
+上游修复（[oven-sh/bun#48041](https://github.com/oven-sh/bun/pull/48041)）仍是 draft，且需要 `trim: { allow: ["run"] }`。
+
+#### 字节码缓存（`--bytecode`）
+
+官方文档称大应用启动快 2-4 倍。实测 Bun 1.4.5 与 1.4.6 canary 都直接构建失败：
+
+```text
+error: "await" can only be used inside an "async" function
+  at index.ts:5:7
+```
+
+字节码编译器不支持**顶层 await**，而入口链路上到处是 TLA——`index.ts` 的 `await runCli()`、上游 `dsh/lib/bin.js` 的 `if (entry === import.meta.url) await runCli()`。改不动上游，只能放弃。
+
+#### 裁剪（`--trim`）
+
+| 配置 | 体积 | `BUN_BE_BUN` |
+| --- | --- | --- |
+| 不裁剪 | 128.5 MB | ✅ |
+| `trim: true` | 106.2 MB | ❌ exit 70 |
+| `trim: { allow: ["run"] }` | 151.4 MB | ❌ exit 70 |
+| `trim: { allow: ["run", "bundler"] }` | 152.0 MB | ❌ exit 70 |
+
+裁剪会把 Bun 命令行整个移除，`BUN_BE_BUN` 因此失效。显式保留 `run` 还不够（仍要求运行时加载 `package.json`/`tsconfig.json`），而保留所需功能后体积反而**比不裁剪更大**。
+
+#### JIT 策略（`compile.jitPolicy`）
+
+放大 tier-up 阈值让启动代码留在解释器里：
+
+| 配置 | 中位 | p90 |
+| --- | --- | --- |
+| 默认 | 247 ms | 307 ms |
+| `jitPolicy: 8` | 233 ms | 244 ms |
+| `jitPolicy: 16` | 230 ms | 263 ms |
+| `jitPolicy: 32` | 249 ms | 299 ms |
+
+单看 `--version` 确实快了几毫秒，但收益落在噪声里且 p90 不稳定。更关键的是：长跑服务必须在交互开始后调 `Bun.unsafe.setJITPolicy(1)` 恢复正常策略，一旦这么做收益就完全消失（回到 247 ms）。为一个测不准的收益引入「何时恢复 JIT」的时序耦合不值得。
 
 ## 实现要点
 
@@ -249,8 +288,8 @@ bumpp.config.ts             版本发布配置
 
 ## 已知限制
 
-* **冷启动慢于 Node**：同机实测 276 ms vs 101 ms（源于单文件加载解析约 19 MB JS 的开销，服务启动后性能反超）。
-* **不能用 AOT**：`--aot` 会移除 Bun 命令行，导致 `BUN_BE_BUN` 失效、全部子进程工具不可用，详见[为什么不用 AOT](#为什么不用-aot)。
+* **冷启动慢于 Node**：同机实测 241 ms vs 101 ms（源于单文件加载解析约 19 MB JS 的开销，服务启动后性能反超）。
+* **不能用 AOT**：`--aot` 会移除 Bun 命令行，导致 `BUN_BE_BUN` 失效、全部子进程工具不可用，详见[构建选项评估](#构建选项评估为什么这些都用不了)。
 * **不支持 HMR**：JSC 无可替换的 ESM 模块缓存，插件降级为仅加载不监听。
 * **平台与组件差异**：
   * 不分发 `@deepseek-ai/libreoffice-kit-wasm`（使用当前平台原生引擎）；
