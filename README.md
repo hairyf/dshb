@@ -211,13 +211,13 @@ bumpp.config.ts             版本发布配置
   * 不分发 `@deepseek-ai/libreoffice-kit-wasm`（使用当前平台原生引擎）；
   * Windows 暂不支持 `@deepseek-ai/node-addon-system`（无对应平台包）；
   * 不支持 `musl` 系统（上游无对应 LibreOffice 引擎）。
-
-
 * **Windows 权限要求**：
   * 命令工具依赖 Windows ACL 沙箱，若无目录权限会报 `SetNamedSecurityInfoW failed (Win32 5)`，需修复目录 ACL 或改用 `danger-full-access`；
-  * 构建目录不可带有 **Low 完整性标签**（否则产物继承标签导致写 profile 报 `EPERM`），可执行 `icacls <dir> /setintegritylevel "(OI)(CI)Medium"` 修复后重编。
-
-
+  * 构建目录不可带有 **Low 完整性标签**：产物会继承该标签，启动时写 `~/.dsh/profiles/<name>/cordis.yml` 报 `EPERM`。表现为 `--version` / `--help` 正常、`web` 立即退出。修复：
+    ```powershell
+    icacls <构建目录> /setintegritylevel "(OI)(CI)Medium"
+    ```
+    改完必须**重新构建**，否则 exe 仍带着旧标签。若标签来自父目录的继承项，需一并修复父目录。
 
 ## Development
 
