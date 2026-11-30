@@ -7,9 +7,13 @@
 //   packages/<slug>/dist/dsh[.exe]
 //   packages/<slug>/dist/node_modules/**
 //   packages/<slug>/dist/*.dll
-import { cpSync, existsSync, readdirSync, rmSync, statSync } from 'node:fs'
+//
+// 只复制这三类内容，不整目录 cpSync：dist/ 里可能有调试日志等临时文件，
+// 整目录复制会把它们带进发布包。
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
+import { count, mb, ok, step } from './report.ts'
 import { currentTarget } from './platforms.ts'
 
 const ROOT = join(import.meta.dir, '..')
@@ -21,9 +25,7 @@ function directorySize(dir: string): number {
   let total = 0
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)
-    total += entry.isDirectory()
-      ? directorySize(path)
-      : statSync(path).size
+    total += entry.isDirectory() ? directorySize(path) : statSync(path).size
   }
   return total
 }
@@ -45,6 +47,7 @@ if (import.meta.main) {
 
   // 清空上一次的产物，避免残留文件混进发布包。
   rmSync(distOut, { recursive: true, force: true })
+  mkdirSync(distOut, { recursive: true })
 
   const binary = join(DIST, target.binary)
   if (!existsSync(binary)) {
@@ -52,9 +55,16 @@ if (import.meta.main) {
     process.exit(1)
   }
 
-  // 整个 dist/ 原样复制：二进制 + node_modules + 伴生动态库。
-  cpSync(DIST, distOut, { recursive: true })
+  step('Platform Package', 'package')
+  copyFileSync(binary, join(distOut, target.binary))
+  ok(`Binary: dist/${target.binary}`)
 
-  const mb = (directorySize(outDir) / 1024 / 1024).toFixed(1)
-  console.log(`[platforms] ${target.slug}: dist/${target.binary} + dist/node_modules -> ${mb} MB`)
+  // 运行期资源：只复制 node_modules，以及 dist/ 顶层的伴生动态库。
+  cpSync(join(DIST, 'node_modules'), join(distOut, 'node_modules'), { recursive: true })
+  const libs = readdirSync(DIST, { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.dll'))
+  for (const lib of libs) copyFileSync(join(DIST, lib.name), join(distOut, lib.name))
+  ok(`Companion libs: ${count(libs.length)}`)
+
+  ok(`Package: packages/${target.slug} (${mb(directorySize(outDir))})`)
 }
