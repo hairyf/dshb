@@ -7,6 +7,12 @@ export interface LoadPatch {
   readonly name: string
   /** 目标文件路径正则（对绝对路径匹配）。 */
   readonly filter: RegExp
+  /**
+   * 该补丁依赖的上游源码标记。给定时，自检要求每个标记都能在 filter 命中的
+   * 文件里找到——上游改了实现就会 MISS，构建直接失败，而不是静默产出一个
+   * 功能缺失的可执行文件。
+   */
+  readonly requires?: readonly string[]
   /** 返回改写后的源码；返回 undefined 表示该文件不需要改动。 */
   apply: (code: string, filePath: string) => string | undefined
 }

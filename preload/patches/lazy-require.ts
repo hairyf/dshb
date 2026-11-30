@@ -31,5 +31,6 @@ const SHIM = `	function createLazyRequire(specifier, parentURL) {
 export const lazyRequire: LoadPatch = {
   name: 'lazy-require',
   filter: /dsh-lazy-require[\\/]lib[\\/]index\.js$/,
+  requires: ['function createLazyRequire('],
   apply: code => replaceFunction(code, 'createLazyRequire', SHIM),
 }

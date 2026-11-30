@@ -37,6 +37,16 @@ const ARGV_SEPARATOR = 'if (argv[0] !== "--" || argv.length < 2) throw new Error
 export const subprocessRunner: LoadPatch = {
   name: 'subprocess-runner-entry',
   filter: /dsh-subprocess-local[\\/]lib[\\/](?:runner-launch-.*|runner|index)\.js$/,
+  requires: [
+    // runner-launch-*.js：入口解析
+    'import.meta.resolve("@deepseek-ai/dsh-subprocess-local/runner")',
+    // runner-launch-*.js：子进程环境
+    'function childEnv(extra) {',
+    // runner.js：argv 分隔符校验
+    'if (argv[0] !== "--" || argv.length < 2) throw new Error("subprocess runner requires target argv after a private -- delimiter");',
+    // index.js：Windows Job 启动点
+    'const targetStdin = child.stdio[4];',
+  ],
   apply: (code) => {
     // 幂等：同一个文件可能被应用两次（assets.gen 写磁盘副本 + Bun.build 打包），
     // 已经注入过 shim 就直接返回，避免重复声明。

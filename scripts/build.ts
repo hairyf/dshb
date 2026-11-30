@@ -62,6 +62,13 @@ export const dshBuildPlugin: BunPlugin = {
 
 if (import.meta.main) {
   const started = Date.now()
+  // 先跑一遍补丁自检：上游升级后补丁可能整体失配，那时构建必须失败，
+  // 而不是产出一个「能启动但功能缺失」的可执行文件。
+  const { checkPatches } = await import('./checks.ts')
+  if (checkPatches() !== 0) {
+    console.error('构建中止：补丁自检未通过（见上方 MISS / SHADOW）')
+    process.exit(1)
+  }
   const result = await Bun.build({
     entrypoints: [ENTRY],
     plugins: [dshBuildPlugin],

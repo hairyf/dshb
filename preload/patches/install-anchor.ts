@@ -17,6 +17,7 @@ const REPLACEMENT = `const INSTALL_ANCHOR = (() => {
 export const installAnchor: LoadPatch = {
   name: 'install-anchor',
   filter: /dsh[\\/]lib[\\/]profile-boot-.*\.js$/,
+  requires: [ORIGINAL],
   apply: (code) => {
     const patched = code.replace(ORIGINAL, REPLACEMENT)
     return patched === code

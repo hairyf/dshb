@@ -26,6 +26,7 @@ const stripTypeScriptTypes = (code, options) => {
 export const stripTypes: LoadPatch = {
   name: 'strip-types',
   filter: /dsh-ptc-runtime-node[\\/]lib[\\/](?:process|persistent-process|index)\.js$/,
+  requires: ['stripTypeScriptTypes'],
   apply: (code) => {
     const patched = code.replace(/import\s*\{\s*stripTypeScriptTypes\s*\}\s*from\s*"node:module";/, SHIM)
     return patched === code

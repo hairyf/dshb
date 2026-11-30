@@ -49,5 +49,6 @@ const SHIM = `	function fromInternal() {
 export const moduleLoader: LoadPatch = {
   name: 'module-loader',
   filter: /cordis-plugin-loader[\\/].*\.(?:js|mjs|cjs)$/,
+  requires: ['function fromInternal('],
   apply: code => replaceFunction(code, 'fromInternal', SHIM),
 }

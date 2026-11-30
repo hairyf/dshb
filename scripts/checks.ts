@@ -19,8 +19,11 @@ function* walk(dir: string): Generator<string> {
   }
 }
 
-/** 统计每个补丁的命中数，并检查补丁顺序。 */
-function checkPatches(): number {
+/**
+ * 统计每个补丁的命中数，并检查补丁顺序。
+ * @returns 失败项数量；0 表示全部命中且无遮蔽。
+ */
+export function checkPatches(): number {
   const files = [
     ...walk(join(ROOT, 'node_modules', '@deepseek-ai')),
   ].filter(path => /\.(?:js|mjs|cjs)$/.test(path))
@@ -29,11 +32,25 @@ function checkPatches(): number {
   for (const group of LOAD_PATCH_GROUPS) {
     const names = group.patches.map(patch => patch.name).join(', ')
     let matched = 0
+    // 该组命中的文件内容，用于校验每个补丁声明的上游标记是否还在。
+    const hitContents: string[] = []
     for (const file of files) {
       if (!group.filter.test(file))
         continue
-      if (applyPatchGroup(group, readFileSync(file, 'utf8'), file).applied.length > 0)
+      const code = readFileSync(file, 'utf8')
+      hitContents.push(code)
+      if (applyPatchGroup(group, code, file).applied.length > 0)
         matched += 1
+    }
+    // 逐条校验 requires：上游把被改写的语句改掉时，这里必须报 MISS，
+    // 否则会产出一个「能启动但功能缺失」的可执行文件。
+    for (const patch of group.patches) {
+      for (const marker of patch.requires ?? []) {
+        if (hitContents.some(code => code.includes(marker)))
+          continue
+        console.log(`MISS marker  ${patch.name}: 上游源码里已找不到 ${JSON.stringify(marker.slice(0, 60))}`)
+        failures += 1
+      }
     }
     // 这两类补丁只在「该包真的被打包」时才命中，命中 0 属正常：
     //   package-json/inline  只对读取 ../package.json 的文件生效
