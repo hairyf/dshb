@@ -12,6 +12,38 @@
         "eslint": "^10.16.0",
         "typescript": "^5.0.0",
       },
+      "optionalDependencies": {
+        "@dshb/darwin-arm64": "workspace:*",
+        "@dshb/darwin-x64": "workspace:*",
+        "@dshb/linux-arm64": "workspace:*",
+        "@dshb/linux-x64": "workspace:*",
+        "@dshb/win32-arm64": "workspace:*",
+        "@dshb/win32-x64": "workspace:*",
+      },
+    },
+    "packages/darwin-arm64": {
+      "name": "@dshb/darwin-arm64",
+      "version": "0.1.0",
+    },
+    "packages/darwin-x64": {
+      "name": "@dshb/darwin-x64",
+      "version": "0.1.0",
+    },
+    "packages/linux-arm64": {
+      "name": "@dshb/linux-arm64",
+      "version": "0.1.0",
+    },
+    "packages/linux-x64": {
+      "name": "@dshb/linux-x64",
+      "version": "0.1.0",
+    },
+    "packages/win32-arm64": {
+      "name": "@dshb/win32-arm64",
+      "version": "0.1.0",
+    },
+    "packages/win32-x64": {
+      "name": "@dshb/win32-x64",
+      "version": "0.1.0",
     },
   },
   "packages": {
@@ -834,6 +866,18 @@
     "@deepseek-ai/node-addon-system-linux-x64": ["@deepseek-ai/node-addon-system-linux-x64@0.1.2", "", { "os": "linux", "cpu": "x64" }, "sha512-S2aPVHvYCpNCppCFyNlooMYuTB7ucK5lvD9oXQQ42v5Z2s5AoaiCdjz9r2l+ED2rI5oS1x0cUZmKjJH2dxV0pg=="],
 
     "@deepseek-ai/schemastery": ["@deepseek-ai/schemastery@3.20.0-alpha.2", "", { "dependencies": { "@deepseek-ai/cosmokit": "~1.10.0-alpha.2", "@standard-schema/spec": "^1.1.0" } }, "sha512-o0WnC245W+eOuAEdcdJTF0tvF7N+/lhOLJqjwDCD2+jlLBhE7+90yOKkYCiGnKUlObica0fQCaJLaFH+TLpNLw=="],
+
+    "@dshb/darwin-arm64": ["@dshb/darwin-arm64@workspace:packages/darwin-arm64"],
+
+    "@dshb/darwin-x64": ["@dshb/darwin-x64@workspace:packages/darwin-x64"],
+
+    "@dshb/linux-arm64": ["@dshb/linux-arm64@workspace:packages/linux-arm64"],
+
+    "@dshb/linux-x64": ["@dshb/linux-x64@workspace:packages/linux-x64"],
+
+    "@dshb/win32-arm64": ["@dshb/win32-arm64@workspace:packages/win32-arm64"],
+
+    "@dshb/win32-x64": ["@dshb/win32-x64@workspace:packages/win32-x64"],
 
     "@e18e/eslint-plugin": ["@e18e/eslint-plugin@0.8.1", "", { "dependencies": { "empathic": "^2.0.1", "module-replacements": "^3.3.0", "verkit": "^0.4.0" }, "peerDependencies": { "eslint": "^9.0.0 || ^10.0.0", "oxlint": "^1.72.0" }, "optionalPeers": ["eslint", "oxlint"] }, "sha512-OV3T7l0r52/IglskdAuoO+BJyzsCs7AcIHpwpBMlIMO0+3RHskM2h5MuHdLuesIhSRhwCURGMKtp/XwnfXrfxg=="],
 

@@ -1,0 +1,20 @@
+{
+  "name": "@dshb/win32-x64",
+  "version": "0.1.0",
+  "description": "dshb prebuilt distribution for win32-x64",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hairyf/dsh-bun.git"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "dist"
+  ],
+  "preferUnplugged": true
+}

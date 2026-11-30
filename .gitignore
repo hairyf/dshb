@@ -4,6 +4,7 @@ node_modules
 # output
 out
 dist
+packages/*/dist
 *.tgz
 
 # scratch space (reference checkout, probes, scan home)

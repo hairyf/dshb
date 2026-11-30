@@ -1,31 +1,46 @@
 {
-  "name": "dshb",
+  "name": "@dshb/dsh",
   "type": "module",
   "version": "0.1.0",
   "description": "Run DeepSeek Harness on Bun, and package it into a single executable",
-  "module": "index.ts",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hairyf/dsh-bun.git"
+  },
   "bin": {
     "dshb": "bin/dshb.mjs",
     "dsh": "bin/dshb.mjs"
   },
   "files": [
-    "bin",
-    "dist"
+    "bin"
+  ],
+  "workspaces": [
+    "packages/*"
   ],
   "scripts": {
     "start": "bun index.ts",
-    "build": "bun run build:registry && bun run build:assets && bun run build:binary",
+    "build": "bun run build:platforms && bun run build:registry && bun run build:assets && bun run build:binary",
+    "build:platforms": "bun scripts/platforms.gen.ts",
     "build:registry": "bun scripts/builtins.gen.ts",
     "build:assets": "bun scripts/assets.gen.ts",
     "build:binary": "bun scripts/build.ts",
+    "package:platform": "bun scripts/package.platform.ts",
     "check:patches": "bun scripts/checks.ts",
     "benchmark": "bun scripts/benchmark.ts",
     "typecheck": "bun check",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
     "test": "bun test",
-    "release": "bumpp",
-    "prepublishOnly": "bun run build"
+    "release": "bumpp"
+  },
+  "optionalDependencies": {
+    "@dshb/darwin-arm64": "workspace:*",
+    "@dshb/darwin-x64": "workspace:*",
+    "@dshb/linux-arm64": "workspace:*",
+    "@dshb/linux-x64": "workspace:*",
+    "@dshb/win32-arm64": "workspace:*",
+    "@dshb/win32-x64": "workspace:*"
   },
   "devDependencies": {
     "@antfu/eslint-config": "^10.0.0",

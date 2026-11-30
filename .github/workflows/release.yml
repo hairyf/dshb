@@ -5,11 +5,140 @@ on:
     tags:
       - 'v*'
 
+permissions: {}
+
 jobs:
-  release:
-    uses: sxzz/workflows/.github/workflows/release.yml@main
-    with:
-      publish: true
+  # 每个平台原生构建自己的产物。不能交叉编译：libreoffice 引擎、sharp、
+  # node-pty、koffi 都是平台原生模块，交叉编译拿不到对应产物。
+  #
+  # 不支持 musl：上游没有 musl 版 libreoffice 引擎，office 能力会缺失。
+  build:
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            slug: linux-x64
+          - os: ubuntu-24.04-arm
+            slug: linux-arm64
+          - os: windows-latest
+            slug: win32-x64
+          - os: windows-11-arm
+            slug: win32-arm64
+          - os: macos-13
+            slug: darwin-x64
+          - os: macos-latest
+            slug: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Build
+        run: bun run build
+
+      - name: Package the platform distribution
+        run: bun run package:platform
+
+      - name: Smoke the packaged binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          slug="${{ matrix.slug }}"
+          if [[ "$slug" == win32-* ]]; then bin="packages/$slug/dist/dsh.exe"; else bin="packages/$slug/dist/dsh"; fi
+          test -f "$bin" || { echo "missing $bin"; exit 1; }
+          "$bin" --version
+
+      - name: Upload the platform package
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.slug }}
+          path: packages/${{ matrix.slug }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # 先把 8 个平台包发布出去，主包的 optionalDependencies 才能解析到它们。
+  publish-platforms:
+    needs: build
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Download all platform packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: packages
+
+      - name: Publish each platform package
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in packages/*/; do
+            name=$(basename "$dir")
+            echo "::group::publish @dshb/$name"
+            (cd "$dir" && npm publish --access public --provenance)
+            echo "::endgroup::"
+          done
+
+  # 平台包全部就绪后再发主包，避免用户装到「optionalDependencies 还解析不到」的版本。
+  publish-root:
+    needs: publish-platforms
+    timeout-minutes: 20
+    runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Regenerate the platform manifests at the released version
+        run: bun run build:platforms
+
+      - name: Publish the root package
+        run: npm publish --access public --provenance
+
+      - name: Create the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true

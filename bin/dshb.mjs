@@ -1,22 +1,48 @@
 #!/usr/bin/env node
-// dshb 启动器：把命令转发给当前平台的编译产物。
+// dshb 启动器：找到当前平台的预编译二进制并 exec。
 //
-// package.json 的 bin 不能写平台相关路径（Windows 是 dist/dsh.exe，POSIX 是 dist/dsh），
-// 所以 bin 指向这个脚本，由它在运行期挑对文件再 exec。
+// 二进制按平台拆成独立 npm 包（@dshb/<slug>），主包用 optionalDependencies 引用，
+// npm 只装 os/cpu 匹配的那一个。平台包的布局与仓库内的 dist/ 完全一致：
+//   @dshb/<slug>/dist/dsh[.exe]
+//   @dshb/<slug>/dist/node_modules/**
+//
+// 二进制用 process.execPath 定位同目录的 node_modules，所以这里只负责启动它。
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import process from 'node:process'
-import { fileURLToPath } from 'node:url'
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const binary = join(root, 'dist', process.platform === 'win32'
+/** 二进制文件名。 */
+const BINARY = process.platform === 'win32'
   ? 'dsh.exe'
-  : 'dsh')
+  : 'dsh'
 
-if (!existsSync(binary)) {
-  console.error(`dshb: 找不到编译产物 ${binary}`)
-  console.error('dshb: 先运行 "bun run build" 生成它')
+/** 当前平台对应的包名后缀。 */
+function platformSlug() {
+  return `${process.platform}-${process.arch}`
+}
+
+const slug = platformSlug()
+
+/** 解析已安装的平台包里的二进制路径。 */
+function findBinary() {
+  try {
+    const require = createRequire(import.meta.url)
+    const manifest = require.resolve(`@dshb/${slug}/package.json`)
+    const candidate = join(dirname(manifest), 'dist', BINARY)
+    if (existsSync(candidate))
+      return candidate
+  }
+  catch {}
+  return undefined
+}
+
+const binary = findBinary()
+
+if (binary === undefined) {
+  console.error(`dshb: 当前平台 (${slug}) 没有可用的二进制`)
+  console.error(`dshb: 期望安装 @dshb/${slug}，可尝试重新安装 @dshb/dsh`)
   process.exit(1)
 }
 

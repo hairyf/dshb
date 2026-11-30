@@ -53,6 +53,13 @@ const SKIPPED_DIRS = new Set([
   '.git',
 ])
 
+/**
+ * 其它平台的预编译产物目录：`prebuilds/<platform>-<arch>/`。
+ * 上游按 `prebuilds/${process.platform}-${process.arch}/` 只加载本机那一份，
+ * 其余平台的原生二进制是纯多余副本（libreoffice-kit 的 frame-forwarding 就带了 4 份）。
+ */
+const FOREIGN_PREBUILD = /^prebuilds[\\/]([^\\/]+)/
+
 /** 运行期会被读取的文件类型（整包复制的包不受此限制）。 */
 const KEPT_EXTENSIONS = new Set([
   '.json',
@@ -338,6 +345,13 @@ export function subprocessClosure(rootDir: string): Set<string> {
  * @param keepLibJs 该包的 lib/*.js 是否要作为子进程脚本保留。
  */
 export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = false): boolean {
+  // 只保留本平台的预编译产物，其它平台的目录整目录跳过。
+  const prebuild = parts.findIndex(part => FOREIGN_PREBUILD.test(part))
+  if (prebuild !== -1) {
+    const platform = FOREIGN_PREBUILD.exec(parts[prebuild] ?? '')?.[1]
+    if (platform !== undefined && platform !== `${process.platform}-${process.arch}`)
+      return false
+  }
   // 整包复制优先：闭包里的包要能被真实 import。
   if (fullCopy) {
     const name = parts[parts.length - 1] ?? ''

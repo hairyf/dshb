@@ -3,3 +3,9 @@
 # 注意：Bun 1.4.5 的 `bun build` **不读** preload，编译产物由 entry.ts 自己引入
 # 同一份 preload/index.ts。两处指向同一文件，保证源码与编译产物补丁集合一致。
 preload = [ "./preload/index.ts" ]
+
+[install]
+# 用 hoisted 布局：isolated 会把依赖放进 node_modules/.bun/<pkg>/node_modules，
+# TypeScript 的 `types: ["bun"]` 解析不到 @types/bun 转发出去的 bun-types。
+# hoisted 与 npm 布局一致，tsc / eslint / 各工具都按常规路径找得到包。
+linker = "hoisted"
