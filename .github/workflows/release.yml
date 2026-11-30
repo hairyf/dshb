@@ -165,6 +165,9 @@ jobs:
               exit 1
             fi
           done
+          # Trusted Publisher 若启用了 staged publishing，npm publish 会把版本送进
+          # 暂存区（需要人工 npm stage approve 才正式上线）；未启用时它就是直接发布。
+          # 两种配置都用同一条命令，行为由 npmjs.com 上的设置决定。
           for tarball in .release/*.tgz; do
             echo "::group::npm publish $(basename "$tarball")"
             npm publish "$tarball" --access public --provenance
