@@ -9,6 +9,7 @@ packages/*/dist
 
 # scratch space (reference checkout, probes, scan home)
 .temp
+.tmp-verify
 
 # code coverage
 coverage

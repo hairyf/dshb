@@ -45,18 +45,20 @@ class __DshFdDuplex extends __DshDuplex {
     if (this.__reading) return;
     this.__reading = true;
     const buffer = Buffer.allocUnsafe(65536);
+    const seq = (this.__readSeq = (this.__readSeq || 0) + 1);
+    __dshLog("read-start", "seq=" + seq);
     __dshRead(this.__fd, buffer, 0, buffer.length, null, (error, bytes) => {
       this.__reading = false;
       if (this.destroyed) return;
-      if (error) { __dshLog("read-error", String(error)); this.destroy(error); return; }
+      if (error) { __dshLog("read-error", "seq=" + seq + " " + String(error)); this.destroy(error); return; }
       if (bytes === 0) {
         this.__zeroCount = (this.__zeroCount || 0) + 1;
-        __dshLog("read-zero", "count=" + this.__zeroCount);
+        __dshLog("read-zero", "seq=" + seq + " count=" + this.__zeroCount);
         if (this.__zeroCount < 50) { setTimeout(() => { if (!this.destroyed) this._read(); }, 20); return; }
         __dshLog("read-eof", "after retries"); this.push(null); return;
       }
       this.__zeroCount = 0;
-      __dshLog("read", "bytes=" + bytes + " head=" + buffer.subarray(0, Math.min(bytes, 40)).toString("utf8").replace(/\\n/g, "\\\\n"));
+      __dshLog("read-end", "seq=" + seq + " bytes=" + bytes + " head=" + buffer.subarray(0, Math.min(bytes, 40)).toString("utf8").replace(/\\n/g, "\\\\n"));
       this.push(buffer.subarray(0, bytes));
     });
   }
