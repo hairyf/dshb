@@ -166,6 +166,7 @@ export const BUILTIN_PLUGINS: Record<string, () => Promise<unknown>> = {
   "@deepseek-ai/dsh-headless/startup": () => import("@deepseek-ai/dsh-headless/startup"),
   "@deepseek-ai/dsh-hmr": () => import("@deepseek-ai/dsh-hmr"),
   "@deepseek-ai/dsh-host-directory-picker-auto": () => import("@deepseek-ai/dsh-host-directory-picker-auto"),
+  "@deepseek-ai/dsh-host-directory-picker-browse": () => import("@deepseek-ai/dsh-host-directory-picker-browse"),
   "@deepseek-ai/dsh-host-directory-picker-native": () => import("@deepseek-ai/dsh-host-directory-picker-native"),
   "@deepseek-ai/dsh-host-open-in-app": () => import("@deepseek-ai/dsh-host-open-in-app"),
   "@deepseek-ai/dsh-host-plugin-inventory": () => import("@deepseek-ai/dsh-host-plugin-inventory"),

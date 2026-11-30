@@ -81,9 +81,20 @@ jobs:
           cat server.log
           URL=$(grep -oE 'http://[^ ]+' server.log | head -1)
           test -n "$URL"
-          CODE=$(curl -s -o ui.html -w '%{http_code}' "$URL")
-          echo "HTTP $CODE, $(wc -c < ui.html) bytes"
+          # 带 token 的 URL 先回 303 并下发会话 cookie，之后带 cookie 取页面才是 200。
+          CODE=$(curl -s -c cookies.txt -o /dev/null -w '%{http_code}' "$URL")
+          echo "token exchange: HTTP $CODE"
+          test "$CODE" = "303"
+          ORIGIN=$(printf '%s' "$URL" | sed -E 's#(https?://[^/]+).*#\1#')
+          CODE=$(curl -s -b cookies.txt -o ui.html -w '%{http_code}' "$ORIGIN/")
+          echo "authenticated page: HTTP $CODE, $(wc -c < ui.html) bytes"
           test "$CODE" = "200"
           # 引导清单必须出现在页面里，否则前端模块图没装配起来
           grep -q '__DSH_BOOT__' ui.html
+          # 启动日志里不能有插件加载失败
+          if grep -q 'failed to load\|failed to import' server.log; then
+            echo 'plugin failed to load:'
+            grep 'failed to load\|failed to import' server.log
+            exit 1
+          fi
           kill "$SERVER_PID" 2>/dev/null || true

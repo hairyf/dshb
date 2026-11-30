@@ -119,10 +119,19 @@ for (const extra of [
   '@deepseek-ai/dsh-web-app/startup',
   '@deepseek-ai/dsh-web',
   '@deepseek-ai/cordis-plugin-timer',
-  '@deepseek-ai/dsh-host-directory-picker-native',
-  '@deepseek-ai/dsh-client-ui-directory-picker-native',
-  '@deepseek-ai/dsh-client-ui-directory-picker-browse',
 ]) specs.add(extra)
+
+// 目录选择器按运行环境在 native / browse 之间二选一，两个后端都由 loader 按名字创建，
+// 名字不在任何补丁文件里。从上游的常量表里抓，避免漏掉某一个分支。
+const pickerAuto = join(bundlesDir, 'dsh-host-directory-picker-auto', 'lib', 'index.js')
+if (existsSync(pickerAuto)) {
+  const source = readFileSync(pickerAuto, 'utf8')
+  for (const match of source.matchAll(/:\s*"(@deepseek-ai\/dsh-[^"]*directory-picker[^"]*)"/g)) {
+    const spec = match[1]
+    if (spec !== undefined)
+      specs.add(spec)
+  }
+}
 
 // 各包导出的 ./typert 宿主面产物：typert-loader 会逐个动态 import，必须一并打进 exe。
 // 并非每个包都导出 ./typert，解析失败属正常情况，不计入缺失告警。
