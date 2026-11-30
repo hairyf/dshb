@@ -93,13 +93,14 @@ function resolveRelative(filePath: string, pkgRoot: string, rel: string): string
 
 export const packageRelativeUrl: LoadPatch = {
   name: 'package-relative-url',
-  filter: /@deepseek-ai[\\/](?:dsh-creation-recommendations|dsh-plugin-recommendations|dsh-experimental-speech-to-text-sensevoice|dsh-sandbox-windows-acl)[\\/]lib[\\/].*\.js$/,
+  filter: /@deepseek-ai[\\/](?:dsh-creation-recommendations|dsh-plugin-recommendations|dsh-experimental-speech-to-text-sensevoice|dsh-sandbox-windows-acl|dsh-host-directory-picker-native|dsh-plugin-market|dsh-session-persistence-jsonl)[\\/]lib[\\/].*\.js$/,
   // 每个包各自的标记：任一包的上游改写了这些语句，自检就会报 MISS。
   requires: [
     'new URL("../skills/personalized-pages.md", import.meta.url)',
     'new URL("../skills/official-plugins.md", import.meta.url)',
     // eslint-disable-next-line no-template-curly-in-string -- 上游源码的逐字副本
     'new URL(`../assets/${ACL_DIAGNOSIS_SKILL}/`, import.meta.url)',
+    'new URL("./worker.cjs", import.meta.url)',
   ],
   apply: (code, filePath) => {
     // 幂等：同一个文件可能被应用两次（assets.gen 写磁盘副本 + Bun.build 打包）。

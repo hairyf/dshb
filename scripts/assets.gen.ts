@@ -65,6 +65,10 @@ const KEPT_EXTENSIONS = new Set([
   '.woff',
   '.woff2',
   '.wasm',
+  // Worker 入口脚本：上游用 new URL('./worker.cjs', import.meta.url) 交给
+  // Worker 线程加载，必须作为真实文件存在（宿主的 lib/*.js 已打进 exe，
+  // 但 worker.cjs 是独立入口，不参与打包）。
+  '.cjs',
 ])
 
 /** 纯文档文件：运行期不会读，留着只会让包看起来「有内容」。 */
