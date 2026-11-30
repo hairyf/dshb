@@ -31,15 +31,32 @@ bunx dshb headless "run the tests"
 bun run build
 ```
 
-产物是 `dist/` 下的两类文件：
+产物是 `dist/` 下的三类文件：
 
-| 路径 | 内容 |
-| --- | --- |
-| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 |
-| `dist/node_modules/@deepseek-ai/**` | 只能按真实路径读取的资源：`package.json`、`cordis.patch.yml`、`lib/client*.js`、前端静态文件、locale、preset、图标、LibreOffice 引擎 |
-| `dist/*.dll` | 原生扩展的伴生动态库（sharp 的 libvips、node-pty 的 conpty） |
+| 路径 | 内容 | 体积 |
+| --- | --- | ---: |
+| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 | 130 MB |
+| `dist/node_modules/**` | 只能按真实路径读取的资源：`package.json`、`cordis.patch.yml`、`lib/client*.js`、前端静态文件、locale、preset、图标、LibreOffice 引擎 | 226 MB |
+| `dist/*.dll` | 原生扩展的伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 可执行文件用 `process.execPath` 定位同目录的 `node_modules`，整个 `dist` 可以整体移动。
+
+资源目录里 193 MB 是 LibreOffice 引擎（`bin/dsoffice.exe` 一个文件就 177 MB），
+其余 33 MB 才是宿主真正要读的东西。构建时按规则裁剪：源码、测试、TypeScript 声明、
+sourcemap、文档、C++ 源文件都不进分发；只剩 `package.json` 的包整包剔除。
+每次生成前会先清空目标目录，避免上一轮的残留文件继续分发。
+
+### 关于资产嵌入
+
+Bun 的 `--asset` 能把文件嵌进可执行文件，运行期用 `readFileSync(new URL('./x', import.meta.url))`
+读出来（实测 100 次读 0.1 ms）。但本项目没有用它，原因：
+
+- 前端静态资源和 `lib/client*.js` 由 web 服务器用 `createReadStream` 流式发送，
+  而 `createReadStream` **读不到** `B:\~BUN` 里的嵌入资产（`readFileSync` 和 `Bun.file` 可以）。
+- 子进程脚本（PTC worker、沙箱 runner）需要真实文件路径给 Node 加载。
+- LibreOffice 引擎是 177 MB 的独立 exe，本来就不能嵌进宿主进程。
+
+所以这些资源留在磁盘上，只有宿主 JS 打进可执行文件。
 
 ```bash
 dist\dsh.exe web --port 3080
@@ -117,16 +134,34 @@ bun run release        # bumpp：升版本、打 tag、推送
 
 | 指标 | dshb | 官方 |
 | :--- | ---: | ---: |
-| 冷启动 `--version` | 311 ms | **101 ms** |
+| 冷启动 `--version` | 277 ms | **101 ms** |
 | 启动到首个 HTTP 200 | **1193 ms** | 2050 ms |
 | 空闲常驻内存 | **226 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1702 req/s** | 1434 req/s |
-| 分发体积 | **366 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 分发体积 | **375 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
-冷启动的差距来自打包形态本身：一个只 `console.log(1)` 的编译产物启动 28 ms，
-而 `dsh.exe` 到第一行 JS 执行前要 291 ms —— 那 300 ms 是 Bun 启动时解压 130 MB
-自解压 payload 的开销，与 preload、补丁无关。官方走普通 `node bin.js`，Node 直接
-mmap 磁盘上的 `.js`，没有解压步骤。服务侧的启动、内存、吞吐则都是 dshb 更好。
+### 冷启动慢在哪
+
+不是自解压。实测拆解：
+
+| 场景 | 耗时 |
+| --- | ---: |
+| 只 `console.log(1)` 的编译产物 | 28 ms |
+| `dsh.exe` 到第一行 JS 执行前 | 291 ms |
+| 同样的 bundle 用 `bun bundle.js` 直接跑 | 248 ms |
+
+关键证据是第三行：**同样的 18.8 MB JS，不编译成 exe、直接 `bun` 跑也是 248 ms**，
+和编译产物几乎一样。所以开销在「解析 18.8 MB JavaScript」本身，不在打包形态。
+
+进一步验证：把注册表里的 296 个 `import()` 全部指向一个极小模块，
+启动时间从 286 ms 掉到 62 ms —— 说明成本来自被打进 exe 的插件代码体量，
+不是 import 语句数量（296 个 import 指向小模块只要 30 ms）。
+
+Bun 的 `--bytecode` 能缓解这类解析开销（30 MB JS 从 814 ms 降到 560 ms），
+但它**不支持顶层 await**，而我们的 preload 大量使用，因此无法启用。
+
+官方走普通 `node bin.js`，Node 直接 mmap 磁盘上的 `.js`，没有这一步。
+服务侧的启动、内存、吞吐则都是 dshb 更好。
 
 ### 升级 dsh 之后
 

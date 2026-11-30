@@ -8,7 +8,7 @@
 //   - locale / presets / 图标等非 JS 资源
 //   - LibreOffice 引擎     整包复制：里面全是 exe/dll/字体，不能按扩展名过滤
 // 源码、sourcemap、类型声明、文档、测试都不进分发目录；一个文件都不剩的包整包跳过。
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { embedCompanions } from '../preload/patches/embed.ts'
 
@@ -56,6 +56,24 @@ const KEEP_LIB_JS = new Set([
 ])
 
 /**
+ * 整包复制里仍然要剔除的纯源码文件。
+ * 这些包因为含二进制/字体等非 JS 资源必须整包复制，但 TypeScript 源码、
+ * C++ 源码、测试用例运行期一律读不到，留着只是让分发目录变大。
+ */
+const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|cc|hh|cpp|hpp|cxx|hxx|inc|asm|S|def|pdb|lib)$/i
+
+/** 整包复制里要剔除的源码/测试目录。 */
+const SOURCE_DIRS = new Set([
+  'tests',
+  'test',
+  '__tests__',
+  'src',
+  'vendor',
+  'sources',
+  'CMakeLists.txt',
+])
+
+/**
  * 子进程脚本的依赖闭包：这些包会以 [node, lib/*.js] 的形式在磁盘上运行，
  * 它们 import 的每个包都必须真实存在，否则启动即报 MODULE_NOT_FOUND。
  * 从入口包出发按 dependencies + peerDependencies 做 BFS。
@@ -99,12 +117,22 @@ export function subprocessClosure(rootDir: string): Set<string> {
  * @param keepLibJs 该包的 lib/*.js 是否要作为子进程脚本保留。
  */
 export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = false): boolean {
-  // 整包复制优先：闭包里的包要能被真实 import，源码目录也在其中（koffi 的 src/koffi 就是）。
+  // 整包复制优先：闭包里的包要能被真实 import。
   if (fullCopy) {
     const name = parts[parts.length - 1] ?? ''
     if (/\.(?:map|d\.ts|md|markdown|tsbuildinfo)$/i.test(name))
       return false
-    return !DOC_FILE.test(name)
+    if (DOC_FILE.test(name))
+      return false
+    // koffi 的入口就在 src/koffi/ 下，那个目录必须留；
+    // 其余 src / vendor / sources 只放源码与测试，运行期读不到。
+    const inKoffiEntry = parts[0] === 'src' && parts[1] === 'koffi'
+      && (name.endsWith('.cjs') || name.endsWith('.js'))
+    if (inKoffiEntry)
+      return true
+    if (parts.some(part => SOURCE_DIRS.has(part)))
+      return false
+    return !SOURCE_FILE.test(name)
   }
   if (parts.some(part => SKIPPED_DIRS.has(part)))
     return false
@@ -171,6 +199,8 @@ if (import.meta.main) {
   let skipped = 0
   let files = 0
   let bytes = 0
+  // 先清空：裁剪规则会随上游变化，留着上一轮的产物会让「已删除」的文件继续分发。
+  rmSync(join(ROOT, 'dist', 'node_modules'), { recursive: true, force: true })
   mkdirSync(TARGET, { recursive: true })
 
   // 子进程脚本要真实解析 import，它们的依赖闭包必须原样落到磁盘上。
