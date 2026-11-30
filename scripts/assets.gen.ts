@@ -60,7 +60,8 @@ const SKIPPED_DIRS = new Set([
  * 上游按 `prebuilds/${process.platform}-${process.arch}/` 只加载本机那一份，
  * 其余平台的原生二进制是纯多余副本（libreoffice-kit 的 frame-forwarding 就带了 4 份）。
  */
-const FOREIGN_PREBUILD = /^prebuilds[\\/]([^\\/]+)/
+/** 目录名形如 prebuilds/<platform>；parts 已按分隔符拆开，这里只认那一段。 */
+const PREBUILDS_DIR = 'prebuilds'
 
 /** 运行期会被读取的文件类型（整包复制的包不受此限制）。 */
 const KEPT_EXTENSIONS = new Set([
@@ -170,6 +171,19 @@ const HTTP_ASSET_PACKAGES = new Set([
 ])
 
 /**
+ * 由 exe 内的主模块按裸包名 require、且带原生二进制的包。
+ *
+ * dsh-subprocess-local 的 index.js 用 `createLazyRequire('node-pty', import.meta.url)`
+ * 加载它，而 index.js 本身在 exe 里（只有 runner.js 落磁盘），所以子进程闭包
+ * 的 BFS 走不到 node-pty。它的 pty.node / conpty.node 是真实原生模块，
+ * 不能嵌入，必须整包留在磁盘上——否则终端报
+ * `Failed to get conpty.node module handle, error code: 126`。
+ */
+export const NATIVE_LAZY_PACKAGES: ReadonlySet<string> = new Set([
+  'node-pty',
+])
+
+/**
  * 必须留在磁盘上的包：它们要么由真实子进程按磁盘路径启动（PTC worker、沙箱
  * runner），要么是 190 MB 的原生引擎。其余资源都嵌进可执行文件。
  *
@@ -181,6 +195,7 @@ export const DISK_ONLY: ReadonlySet<string> = new Set([
   ...KEEP_LIB_JS,
   ...HTTP_ASSET_PACKAGES,
   ...ANCHOR_PACKAGES,
+  ...NATIVE_LAZY_PACKAGES,
 ])
 
 /**
@@ -191,7 +206,16 @@ export const DISK_ONLY: ReadonlySet<string> = new Set([
  */
 export function diskOnlyPackages(rootDir: string): Set<string> {
   const names = new Set<string>()
-  for (const name of DISK_ONLY) names.add(`@deepseek-ai/${name}`)
+  for (const name of DISK_ONLY) {
+    // DISK_ONLY 里的名字有两种形态：
+    //   dsh-base        —— 省略了作用域，补成 @deepseek-ai/dsh-base
+    //   node-pty        —— 非作用域包，本身就是完整包名
+    // 用「node_modules 下是否存在这个原名」来区分，比猜前缀可靠。
+    const bare = join(rootDir, name)
+    names.add(existsSync(bare)
+      ? name
+      : `@deepseek-ai/${name}`)
+  }
   for (const name of subprocessClosure(rootDir)) {
     if (name.startsWith('@deepseek-ai/'))
       names.add(name)
@@ -369,9 +393,11 @@ export function subprocessClosure(rootDir: string): Set<string> {
  */
 export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = false): boolean {
   // 只保留本平台的预编译产物，其它平台的目录整目录跳过。
-  const prebuild = parts.findIndex(part => FOREIGN_PREBUILD.test(part))
+  // parts 已按路径分隔符拆开，所以匹配的是 prebuilds 的**下一段**，
+  // 不能拿整段路径去套正则（那样永远命中不了）。
+  const prebuild = parts.indexOf(PREBUILDS_DIR)
   if (prebuild !== -1) {
-    const platform = FOREIGN_PREBUILD.exec(parts[prebuild] ?? '')?.[1]
+    const platform = parts[prebuild + 1]
     if (platform !== undefined && platform !== `${process.platform}-${process.arch}`)
       return false
   }
@@ -568,10 +594,15 @@ if (import.meta.main) {
     packages += 1
   }
 
-  // 闭包里的非作用域包（yaml / koffi / acorn / birpc …）只给子进程脚本用，
-  // 子进程按真实路径解析 import，所以它们必须留在磁盘上。
+  // 非作用域包（yaml / koffi / node-pty …）必须留在磁盘上：
+  // 闭包里的那些给子进程脚本用，NATIVE_LAZY_PACKAGES 里的由 exe 内主模块
+  // 按裸包名 require 且带原生二进制，两者都要求真实文件。
   const rootTarget = RUNTIME
-  for (const name of [...closure].sort()) {
+  const barePackages = new Set([
+    ...closure,
+    ...NATIVE_LAZY_PACKAGES,
+  ])
+  for (const name of [...barePackages].sort()) {
     if (name.startsWith('@'))
       continue
     const packageDir = join(ROOT, 'node_modules', name)

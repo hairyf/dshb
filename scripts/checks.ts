@@ -2,11 +2,12 @@
 //
 // 每条补丁按「函数名 / 语句形状」匹配上游源码，上游改实现就可能失配。
 // 这里对当前 node_modules 逐条试跑，命中数为 0（MISS）或补丁顺序被遮蔽（SHADOW）都算失败。
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES } from '../preload/patches/index.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
+import { ANCHOR_PACKAGES, NATIVE_LAZY_PACKAGES } from './assets.gen.ts'
 import { count, fail, ok, warn } from './report.ts'
 
 const ROOT = join(import.meta.dir, '..')
@@ -41,8 +42,18 @@ function* walk(dir: string): Generator<string> {
  * @returns 自检结果。
  */
 export function checkPatches(verbose = true): PatchReport {
+  // 除作用域包外，还要扫非作用域的磁盘保留包（node-pty 等），
+  // 它们同样有补丁，漏扫会让补丁失配悄悄溜过构建。
   const files = [
     ...walk(join(ROOT, 'node_modules', '@deepseek-ai')),
+    ...[...NATIVE_LAZY_PACKAGES].flatMap((name) => {
+      const dir = join(ROOT, 'node_modules', name)
+      return existsSync(dir)
+        ? [
+            ...walk(dir),
+          ]
+        : []
+    }),
   ].filter(path => /\.(?:js|mjs|cjs)$/.test(path))
   let failures = 0
   let appliedGroups = 0
@@ -118,6 +129,8 @@ export function checkPatches(verbose = true): PatchReport {
     }
   }
 
+  failures += checkAnchorPackages(verbose)
+
   return {
     applied: appliedGroups,
     files: appliedFiles,
@@ -125,6 +138,43 @@ export function checkPatches(verbose = true): PatchReport {
     resolved: RESOLVE_PATCHES.length,
     failures,
   }
+}
+
+/**
+ * 校验锚点包（dsh 自身与两个 bundle）的入口文件都在。
+ *
+ * 上游 dsh-app-boot 用 `createRequire(安装锚点).resolve.paths()` 按包名找 bundle，
+ * 找不到就把整个 profile 静默跳过——服务照样起来，但 Web UI 与核心插件全没了。
+ * 这类失效必须在这里大声中断构建，而不是等到运行期才发现。
+ *
+ * @param verbose 是否打印逐项明细。
+ * @returns 失败项数量。
+ */
+function checkAnchorPackages(verbose: boolean): number {
+  let failures = 0
+  for (const name of ANCHOR_PACKAGES) {
+    const dir = join(ROOT, 'node_modules', '@deepseek-ai', name)
+    const manifest = join(dir, 'package.json')
+    if (!existsSync(manifest)) {
+      if (verbose)
+        fail(`MISS anchor   @deepseek-ai/${name}: 找不到 package.json`)
+      failures += 1
+      continue
+    }
+    // bundle 的入口是 lib/index.js；dsh 自身的入口由 bin 字段指定。
+    const entry = name === 'dsh'
+      ? 'lib/bin.js'
+      : 'lib/index.js'
+    if (!existsSync(join(dir, entry))) {
+      if (verbose)
+        fail(`MISS anchor   @deepseek-ai/${name}: 缺少入口 ${entry}`)
+      failures += 1
+      continue
+    }
+    if (verbose)
+      ok(`anchor        @deepseek-ai/${name}`)
+  }
+  return failures
 }
 
 if (import.meta.main) {

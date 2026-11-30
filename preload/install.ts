@@ -57,10 +57,9 @@ if (!isSourceMode) {
   // 资源可以随 exe 一起分发（磁盘），也可以被 --asset 嵌进 exe（虚拟文件系统）。
   // 磁盘上发布包用的是 vendor（npm/bun 打包无条件排除 node_modules）。
   //
-  // 嵌入根的推导不能写死路径：Bun 的 --asset 会把传入路径原样保留成虚拟路径
-  // （AOT 保留相对项目根的完整前缀，JIT 只保留最后一段），所以这里从
-  // Bun.embeddedFiles 里挑一个已知文件反推它的 node_modules 目录。
-  // 这样构建期传什么路径都不用改，也不需要动真实的 node_modules。
+  // 嵌入根的推导不能写死路径：Bun 的 --asset 会把传入路径原样保留成虚拟路径，
+  // 前缀随 --asset 的写法变化。这里从 Bun.embeddedFiles 里挑一个已知文件反推
+  // 它的 node_modules 目录，构建期传什么路径都不用改。
   const exeDir = dirname(process.execPath)
   const diskRoot = join(exeDir, VENDOR_DIR)
   const PROBE = '@deepseek-ai/dsh-web-app/package.json'
@@ -185,6 +184,10 @@ if (!isSourceMode) {
         // base 不是文件路径就忽略。
       }
     }
+    // 安装根自己就是包目录的父级：发布包里它叫 vendor/，不叫 node_modules，
+    // 所以 Node 的 resolve.paths() 链会指向 vendor/node_modules（不存在）。
+    // 直接按 <installRoot>/<packageName> 探测，与目录叫什么无关。
+    searchPaths.push(installRoot)
     searchPaths.push(...(requireFromInstall.resolve.paths(packageName) ?? []))
 
     for (const searchPath of searchPaths) {

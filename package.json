@@ -19,7 +19,7 @@
     "packages/*"
   ],
   "scripts": {
-    "start": "bun index.ts",
+    "dev": "bun index.ts web --port 3000",
     "build": "bun run build:platforms && bun run build:registry && bun run build:assets && bun run build:binary",
     "build:platforms": "bun scripts/platforms.gen.ts",
     "build:registry": "bun scripts/builtins.gen.ts",

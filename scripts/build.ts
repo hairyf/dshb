@@ -1,4 +1,11 @@
-// 构建编排：平台清单 → 内置注册表 → 运行期资源 → AOT 编译 → 移入平台包。
+// 构建编排：平台清单 → 内置注册表 → 运行期资源 → 编译可执行文件 → 移入平台包。
+//
+// 为什么不用 AOT（`bun build --compile --aot`）：
+// dsh 的子进程（PTC worker、沙箱 runner、subprocess runner）靠 `BUN_BE_BUN=1`
+// 让 exe 以 Bun 运行时身份执行磁盘上的脚本。AOT 产物不含 Bun 命令行，
+// BUN_BE_BUN 直接报 "this executable doesn't include the Bun command line" 并退出 70，
+// pwsh / glob / grep / PTC 全部不可用。上游修复（oven-sh/bun#48041）仍是 draft，
+// 且需要 `trim: { allow: ["run"] }`。在它落地前只能用 JIT 构建。
 //
 // 前四步在仓库根的 dist/ 里工作，最后一步由 package.platform.ts 把整个 dist/
 // **移动**到 packages/<slug>/dist/ —— 不复制，所以不会出现两份 195 MB 的资源。
@@ -98,9 +105,7 @@ if (import.meta.main) {
       outfile: OUTFILE,
       autoloadBunfig: false,
       assets: [EMBED_STAGE],
-      // aot 是 Bun 1.4.6+ 的字段，当前 bun-types 还没声明。
-      aot: true,
-    } as Bun.CompileBuildOptions & { aot: boolean },
+    },
   })
   for (const log of result.logs) console.error(log)
   if (!result.success) {

@@ -9,3 +9,8 @@ preload = [ "./preload/index.ts" ]
 # TypeScript 的 `types: ["bun"]` 解析不到 @types/bun 转发出去的 bun-types。
 # hoisted 与 npm 布局一致，tsc / eslint / 各工具都按常规路径找得到包。
 linker = "hoisted"
+
+# 供应链防护：只安装发布满 3 天的版本，挡住「刚发布就被投毒」的窗口。
+# 上游 @deepseek-ai/* 是 alpha 通道，发版当天就要能装上，所以放行它们。
+minimumReleaseAge = 259200
+minimumReleaseAgeExcludes = [ "@deepseek-ai/dsh" ]

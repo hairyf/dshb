@@ -26,5 +26,8 @@
     "noEmit": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true
-  }
+  },
+  // 构建产物与暂存目录里的第三方代码不参与类型检查：
+  // packages/*/dist 是打包结果，.temp 是嵌入暂存，两者都不是本仓库源码。
+  "exclude": ["packages/*/dist", ".temp", "node_modules"]
 }

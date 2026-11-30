@@ -9,6 +9,7 @@ import { installAnchor } from './install-anchor.ts'
 import { internalModules } from './internal-modules.ts'
 import { lazyRequire } from './lazy-require.ts'
 import { moduleLoader } from './module-loader.ts'
+import { nodePtyNative } from './node-pty.ts'
 import { inlineManifest, runtimeVersion } from './package-json.ts'
 import { packageRelativeUrl } from './package-relative-url.ts'
 import { ptcBunRuntime } from './ptc-bun-runtime.ts'
@@ -40,6 +41,7 @@ const LOAD_PATCHES: readonly LoadPatch[] = [
   ptcLaunch,
   sandboxRunner,
   subprocessRunner,
+  nodePtyNative,
   inlineManifest,
 ]
 
