@@ -221,9 +221,16 @@ scripts/
 packages/
   <slug>/package.json       平台包清单（os/cpu 限定，只含 dist/）
   <slug>/dist/              构建产物（.gitignore 忽略，由 CI 生成）
-tests/smoke.test.ts         冒烟测试
+tests/
+  smoke.test.ts             单元测试（补丁匹配、资源裁剪、注册表）
+  e2e.test.ts               端到端（真实入口启动 Web，断言 token 交换与页面渲染）
 bumpp.config.ts             版本发布配置
-.github/workflows/          CI（三平台验证）与 Release（六平台构建发布）
+.github/
+  workflows/ci.yml          CI（三平台：静态检查 → 构建 → bun test）
+  workflows/release.yml     Release（六平台原生构建 + 发布）
+  scripts/verify.oidc.ts    发布前校验 npm 版本与 OIDC 端点
+  scripts/publish.platforms.ts  整理 artifact、打包并发布六个平台包
+  scripts/publish.root.ts   发布主包
 ```
 
 ## 已验证功能
@@ -237,7 +244,7 @@ bumpp.config.ts             版本发布配置
 | **对话与模型** | 接入 DeepSeek 官方及第三方 Provider 真实会话 |
 | **命令执行** | `pwsh` 在 Windows ACL 沙箱内正常执行 |
 | **交互终端** | `node-pty` + `xterm` 交互式终端可用 |
-| **PTC 代码执行** | `run_code` 成功执行 TypeScript 程序（返回 `v25.5.0`） |
+| **PTC 代码执行** | `run_code` 成功执行 TypeScript 程序 |
 | **Office 转换** | `docx` → `PDF` → `PNG` 转换及中文渲染正常 |
 
 ## 已知限制
