@@ -1,19 +1,15 @@
-import type { BunPlugin } from 'bun'
-// 构建期插件：把兼容补丁写进产物。
+// 构建编排：跑补丁自检、调用 Bun.build 产出可执行文件。
 //
-// 两种用法：
-//   bun preload/build.ts        直接打包（当前 Bun 版本走这条）
-//   bunfig [build] preload      作为构建插件被加载（Bun 支持后即可用 bun build --compile）
-// 补丁定义见 preload/patches/，与运行期 preload/plugins.ts 完全共用。
-import { readFileSync } from 'node:fs'
+// 补丁插件本身在 preload/build.ts，与运行期 preload 放在一起，
+// 这样 bunfig.toml 的 [build] preload 与这里的 import 指向同一个模块。
 import { join } from 'node:path'
-import { plugin } from 'bun'
-import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES, VIRTUAL_MODULES } from '../preload/patches/index.ts'
-import { applyPatchGroup, VIRTUAL_NAMESPACE } from '../preload/utils/patch.ts'
+import { dshBuildPlugin } from '../preload/build.ts'
 import { EMBED_STAGE_DIR } from './assets.gen.ts'
 
 const ROOT = join(import.meta.dir, '..')
-const ENTRY = join(ROOT, 'index.ts')
+// 编译产物从 entry.ts 起步：它先引入 preload 再跑 index.ts。
+// bun build 在 Bun 1.4.5 下不读 bunfig 的 preload，所以补丁必须由入口自己带。
+const ENTRY = join(ROOT, 'entry.ts')
 const OUTFILE = join(ROOT, 'dist', process.platform === 'win32'
   ? 'dsh.exe'
   : 'dsh')
@@ -27,38 +23,6 @@ const EMBED_ASSETS = process.env.DSH_BUN_EMBED_ASSETS === '1'
  * 它的相对路径与 dist/node_modules 一致，嵌入后落在 <虚拟根>/node_modules。
  */
 const EMBED_STAGE = join(ROOT, EMBED_STAGE_DIR)
-
-/** 已经打印过的补丁名，避免同一个补丁刷屏。 */
-const reported = new Set<string>()
-
-/** 构建插件：解析重定向 + 源码改写。 */
-export const dshBuildPlugin: BunPlugin = {
-  name: 'dsh-build-compat',
-  setup(build) {
-    for (const patch of RESOLVE_PATCHES) {
-      build.onResolve({ filter: patch.filter }, args => patch.resolve(args.path))
-    }
-
-    build.onLoad({ filter: /.*/, namespace: VIRTUAL_NAMESPACE }, args => ({
-      contents: VIRTUAL_MODULES[args.path] ?? 'export default undefined;',
-      loader: 'js',
-    }))
-
-    for (const group of LOAD_PATCH_GROUPS) {
-      build.onLoad({ filter: group.filter }, (args) => {
-        const code = readFileSync(args.path, 'utf8')
-        const { code: patched, applied } = applyPatchGroup(group, code, args.path)
-        for (const name of applied) {
-          if (reported.has(name))
-            continue
-          reported.add(name)
-          console.log(`  patch: ${name}`)
-        }
-        return { contents: patched, loader: 'js' }
-      })
-    }
-  },
-}
 
 if (import.meta.main) {
   const started = Date.now()
@@ -92,8 +56,4 @@ if (import.meta.main) {
     process.exit(1)
   }
   console.log(`构建成功: ${OUTFILE} (${((Date.now() - started) / 1000).toFixed(1)}s)`)
-}
-else {
-  // 被 bunfig [build] preload 加载时，注册到构建插件表。
-  plugin(dshBuildPlugin)
 }

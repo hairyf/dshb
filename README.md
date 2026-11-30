@@ -49,8 +49,8 @@ bun run build
 
 ```js
 const source = Function.prototype.toString.call(implementation)
-const open = source.indexOf("(")
-const close = source.indexOf(")", open + 1)
+const open = source.indexOf('(')
+const close = source.indexOf(')', open + 1)
 ```
 
 `minify.identifiers` 会把 `(alpha, beta, gamma)` 改成 `(a,b,c)`，RPC 参数绑定随即失效。
