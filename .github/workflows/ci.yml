@@ -41,11 +41,10 @@ jobs:
       - name: Regenerate builtin plugin registry
         run: bun run build:registry
 
-      - name: Static checks & unit tests
+      - name: Static checks
         run: |
           bun run lint
           bun run typecheck
-          bun run test
           bun run check:patches
 
       # PTC 与沙箱 runner 依赖 Node 独有的 module.registerHooks
@@ -60,11 +59,5 @@ jobs:
           echo "Verified node $(node --version) provides module.registerHooks"
           bun run build
 
-      # CLI 冒烟：真实入口 bin/dshb.mjs 按 @dshb/<slug> 解析平台包二进制，
-      # 与 npm 安装后的路径一致。Web 侧的完整断言在 tests/e2e.test.ts 里，
-      # 由上面的 bun run test 覆盖（token 交换 303、首页 200、__DSH_BOOT__、无插件失败）。
-      - name: Smoke test the launcher
-        shell: bash
-        run: |
-          node bin/dshb.mjs --version
-          node bin/dshb.mjs --help
+      - name: Unit & end-to-end tests
+        run: bun test
