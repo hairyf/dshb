@@ -60,48 +60,11 @@ jobs:
           echo "Verified node $(node --version) provides module.registerHooks"
           bun run build
 
-      # 测试用户真实入口 bin/dshb.mjs（按 @dshb/<slug> 解析平台包二进制，与 npm 安装路径一致）
-      - name: Smoke test CLI & Web UI
+      # CLI 冒烟：真实入口 bin/dshb.mjs 按 @dshb/<slug> 解析平台包二进制，
+      # 与 npm 安装后的路径一致。Web 侧的完整断言在 tests/e2e.test.ts 里，
+      # 由上面的 bun run test 覆盖（token 交换 303、首页 200、__DSH_BOOT__、无插件失败）。
+      - name: Smoke test the launcher
         shell: bash
         run: |
-          set -euo pipefail
-
           node bin/dshb.mjs --version
           node bin/dshb.mjs --help
-
-          # 启动后台服务并注册退出清理钩子，防止断言失败导致进程残留（尤其是 Windows）
-          node bin/dshb.mjs web --port 3085 --no-open > server.log 2>&1 &
-          SERVER_PID=$!
-          cleanup() {
-            kill "$SERVER_PID" 2>/dev/null || true
-            echo "=== Server Logs ==="
-            cat server.log || true
-          }
-          trap cleanup EXIT
-
-          # 等待服务就绪（最多 90 秒）
-          for _ in $(seq 1 90); do
-            grep -q "http://" server.log && break
-            sleep 1
-          done
-
-          URL=$(grep -oE 'http://[^ ]+' server.log | head -1)
-          test -n "$URL"
-          ORIGIN=$(grep -oE 'https?://[^/]+' <<< "$URL")
-
-          # 1. 验证 Token 交换：携带 token 访问应返回 303 并下发会话 Cookie
-          CODE=$(curl -s -c cookies.txt -o /dev/null -w '%{http_code}' "$URL")
-          echo "Token exchange: HTTP $CODE"
-          test "$CODE" = "303"
-
-          # 2. 验证鉴权后的页面渲染与前端引导清单
-          CODE=$(curl -s -b cookies.txt -o ui.html -w '%{http_code}' "$ORIGIN/")
-          echo "Authenticated page: HTTP $CODE, $(wc -c < ui.html) bytes"
-          test "$CODE" = "200"
-          grep -q '__DSH_BOOT__' ui.html
-
-          # 3. 确认启动期间无插件加载异常
-          if grep -Eq 'failed to (load|import)' server.log; then
-            echo "Error: Plugin failed to load"
-            exit 1
-          fi
