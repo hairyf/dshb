@@ -176,9 +176,15 @@ describe('asset pruning', () => {
     expect(skipPackage('dsh-session')).toBe(false)
   })
 
-  test('只剩清单的包整包剔除，dsh 例外', () => {
-    expect(keepPackage('dsh-session-title', ['package.json'])).toBe(false)
+  test('只剩清单的包整包剔除，锚点包例外', () => {
+    // 非锚点包：只剩清单没有意义（宿主 JS 已在 exe 内）。
+    expect(keepPackage('some-unrelated-plugin', ['package.json'])).toBe(false)
+    // 锚点包（dsh + bundle + bundle 引用的插件）必须保留：
+    // profile 按包名解析它们，缺了 lib 就报 "cannot resolve profile bundle"。
     expect(keepPackage('dsh', ['package.json'])).toBe(true)
+    expect(keepPackage('dsh-base', ['package.json'])).toBe(true)
+    expect(keepPackage('dsh-session', ['package.json'])).toBe(true)
+    // 空文件列表一律剔除，锚点也不例外。
     expect(keepPackage('dsh-session', [])).toBe(false)
     expect(keepPackage('dsh-session', ['package.json', 'cordis.patch.yml'])).toBe(true)
   })

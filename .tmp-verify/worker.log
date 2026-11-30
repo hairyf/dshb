@@ -1,0 +1,6 @@
+1796055202642 open fd=7
+1796055202644 write bytes=30 head={"m":"ready","a":[5],"t":"q"}\n
+1796055202648 read bytes=241 head={"m":"run","a":["E:\\projects\\dsh-bun",
+1796055202654 write bytes=33 head={"m":"log","a":["42\n"],"t":"q"}\n
+1796055202654 write bytes=45 head={"t":"s","i":"vA4tVgvBnKJSl_rvGJxQK","r"
+1796055202655 read-zero count=1

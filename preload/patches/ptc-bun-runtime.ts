@@ -47,8 +47,15 @@ class __DshFdDuplex extends __DshDuplex {
     const buffer = Buffer.allocUnsafe(65536);
     __dshRead(this.__fd, buffer, 0, buffer.length, null, (error, bytes) => {
       this.__reading = false;
+      if (this.destroyed) return;
       if (error) { __dshLog("read-error", String(error)); this.destroy(error); return; }
-      if (bytes === 0) { __dshLog("read-eof", ""); this.push(null); return; }
+      if (bytes === 0) {
+        this.__zeroCount = (this.__zeroCount || 0) + 1;
+        __dshLog("read-zero", "count=" + this.__zeroCount);
+        if (this.__zeroCount < 50) { setTimeout(() => { if (!this.destroyed) this._read(); }, 20); return; }
+        __dshLog("read-eof", "after retries"); this.push(null); return;
+      }
+      this.__zeroCount = 0;
       __dshLog("read", "bytes=" + bytes + " head=" + buffer.subarray(0, Math.min(bytes, 40)).toString("utf8").replace(/\\n/g, "\\\\n"));
       this.push(buffer.subarray(0, bytes));
     });
