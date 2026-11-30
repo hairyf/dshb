@@ -189,10 +189,10 @@ bun run check:patches
 | --- | --- |
 | CLI | `--version` / `--help` / `web` 启动 |
 | Web UI | 76 个客户端模块、0 控制台错误 |
-| 会话 + 模型调用 | neartoken `deepseek-flash` 真实对话 |
+| 会话 + 模型调用 | 真实对话（DeepSeek 官方与第三方 provider 均可） |
 | 命令工具 | `pwsh` 在 Windows ACL 沙箱内执行 |
 | 终端 | node-pty + xterm，交互式执行命令 |
-| PTC | `run_code` 真实执行 TypeScript 程序 |
+| PTC | `run_code` 真实执行 TypeScript 程序，返回 `v25.5.0` |
 | Office | docx → PDF → PNG，中文渲染正常 |
 
 CI 在 ubuntu / macOS / Windows 三平台上跑 lint、typecheck、单测、补丁自检、
@@ -203,9 +203,9 @@ CI 在 ubuntu / macOS / Windows 三平台上跑 lint、typecheck、单测、补�
 
 - **冷启动比原生 Node 慢约 3 倍**（311 ms vs 101 ms）。这是 Bun 单文件自解压的固有成本，
   见上面「性能基线」。服务启动后两者差距消失，dshb 反而更快。
-- **PTC 与沙箱 runner 需要系统里装 Node.js ≥ 22**。它们依赖 `module.registerHooks`，
-  那是 Node 独有 API，Bun/JSC 没有实现。启动时会自动探测（`PATH`、常见安装位置、
-  `DSH_PTC_NODE` 环境变量）；找不到时 PTC 不可用，其余功能不受影响。
+- ~~PTC 与沙箱 runner 需要系统里装 Node.js~~ —— **已不需要**。两者原本依赖 Node 独有的
+  `module.registerHooks`，现在由 `preload/patches/ptc-bun-runtime.ts` 在构建期改写导入，
+  直接在 Bun 上运行；子进程以 `BUN_BE_BUN=1` 复用 `dsh.exe` 自身，整个分发只依赖这一个可执行文件。
 - HMR 在 Bun 下不可用：JSC 没有可替换的 ESM 模块缓存，插件降级为「只加载、不监听」。
 - `@deepseek-ai/libreoffice-kit-wasm` 不随构建分发（走当前平台的原生引擎）。
 - `@deepseek-ai/node-addon-system` 没有 win32 平台包，Windows 上该能力不可用。

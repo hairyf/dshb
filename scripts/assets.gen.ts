@@ -8,9 +8,39 @@
 //   - locale / presets / 图标等非 JS 资源
 //   - LibreOffice 引擎     整包复制：里面全是 exe/dll/字体，不能按扩展名过滤
 // 源码、sourcemap、类型声明、文档、测试都不进分发目录；一个文件都不剩的包整包跳过。
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { embedCompanions } from '../preload/patches/embed.ts'
+import { LOAD_PATCH_GROUPS } from '../preload/patches/index.ts'
+import { applyPatchGroup } from '../preload/utils/patch.ts'
+
+/**
+ * 复制一个文件到分发目录；JS 文件先过一遍构建期补丁。
+ *
+ * 磁盘上的 JS（子进程脚本、按路径读取的模块）不会被 Bun 的构建插件处理，
+ * 所以这里复用同一张补丁表——否则 exe 内的代码是打过补丁的，磁盘上的却没有，
+ * 两者行为不一致（例如 sandbox runner 的 import.meta.resolve 回退）。
+ * @param source 源文件绝对路径。
+ * @param destination 目标文件绝对路径。
+ */
+function copyPatched(source: string, destination: string): void {
+  mkdirSync(dirname(destination), { recursive: true })
+  if (!/\.(?:js|cjs|mjs)$/.test(source)) {
+    copyFileSync(source, destination)
+    return
+  }
+  const code = readFileSync(source, 'utf8')
+  let patched = code
+  for (const group of LOAD_PATCH_GROUPS) {
+    if (!group.filter.test(source))
+      continue
+    patched = applyPatchGroup(group, patched, source).code
+  }
+  if (patched === code)
+    copyFileSync(source, destination)
+  else
+    writeFileSync(destination, patched)
+}
 
 /** 永远不进分发的目录。 */
 const SKIPPED_DIRS = new Set([
@@ -51,11 +81,56 @@ export const FULL_COPY: ReadonlySet<string> = new Set(['libreoffice-kit', ENGINE
 /** 即使只剩清单也必须保留的包：dsh 自身是 profile 的安装锚点。 */
 const ALWAYS_KEPT = new Set(['dsh'])
 
-/** 这些包的 lib/*.js 会被当作子进程脚本启动，必须留在磁盘上。 */
+/**
+ * 这些包的 lib/*.js 会被当作子进程脚本启动，必须留在磁盘上。
+ * dsh-sandbox-windows-acl 还带 assets/（ACL 诊断技能），它用 import.meta.url
+ * 定位资源目录，嵌入后路径会变成虚拟根，所以整包留在磁盘。
+ */
 const KEEP_LIB_JS = new Set([
   'dsh-sandbox-windows-acl',
   'dsh-ptc-runtime-node',
+  // dsh-subprocess-local 的 runner 以 [bun, lib/runner.js] 启动，
+  // 且 spawnRunnerInvocation() 用 import.meta.resolve 定位它——编译产物里解析不到，
+  // 必须让这个包的真实文件留在磁盘上。
+  'dsh-subprocess-local',
+  // dsh 自身是安装锚点：install.ts 用它的 package.json 判断「磁盘上有没有真包」，
+  // 有就优先用磁盘安装根，子进程拿到的才是真实路径。
+  'dsh',
 ])
+
+/**
+ * 必须留在磁盘上的包：它们要么由真实子进程按磁盘路径启动（PTC worker、沙箱
+ * runner），要么是 190 MB 的原生引擎。其余资源都嵌进可执行文件。
+ *
+ * 子进程用真实 Node 跑，按磁盘路径解析 import，所以它们的整个依赖闭包
+ * （@deepseek-ai/* 那 30 多个包）也必须留在磁盘上，见 diskOnlyPackages()。
+ */
+export const DISK_ONLY: ReadonlySet<string> = new Set([
+  ...FULL_COPY,
+  ...KEEP_LIB_JS,
+])
+
+/**
+ * 磁盘保留集 = 固定名单 + 子进程闭包里的作用域包。
+ * 闭包由 subprocessClosure() 从两个入口包按 dependencies 做 BFS 得出。
+ * @param rootDir 项目的 node_modules。
+ * @returns 需要留在磁盘上的包名（含作用域前缀）。
+ */
+export function diskOnlyPackages(rootDir: string): Set<string> {
+  const names = new Set<string>()
+  for (const name of DISK_ONLY) names.add(`@deepseek-ai/${name}`)
+  for (const name of subprocessClosure(rootDir)) {
+    if (name.startsWith('@deepseek-ai/'))
+      names.add(name)
+  }
+  return names
+}
+
+/** 项目根目录。 */
+const ROOT = join(import.meta.dir, '..')
+
+/** 嵌入暂存目录名；相对路径与 dist/node_modules 一致，嵌入后落在 <虚拟根>/node_modules。 */
+export const EMBED_STAGE_DIR = join('.temp', 'embed-stage', 'node_modules')
 
 /**
  * 整包复制里仍然要剔除的纯源码文件。
@@ -74,6 +149,29 @@ const SOURCE_DIRS = new Set([
   'sources',
   'CMakeLists.txt',
 ])
+
+/**
+ * 第三方包里用不到的入口目录：宿主只按裸包名 import 主入口，
+ * 这些子路径（旧大版本、语言包、文档、类型定义）运行期永远解析不到。
+ * 键是包名，值是要跳过的包内相对路径前缀。
+ */
+const UNUSED_SUBPATHS: Readonly<Record<string, readonly string[]>> = {
+  zod: [
+    'v3/', // 宿主只用裸 "zod"（v4），v3 是给旧代码的兼容入口
+    'mini/',
+    'v4-mini/',
+    'locales/',
+    'v4/locales/', // 129 个语言包，宿主不加载
+    'compile.js',
+    'compile.cjs',
+    'compile.d.cts',
+  ],
+  undici: [
+    'docs/',
+    'types/',
+    'scripts/',
+  ],
+}
 
 /**
  * 子进程脚本的依赖闭包：这些包会以 [node, lib/*.js] 的形式在磁盘上运行，
@@ -177,6 +275,37 @@ export function keepPackage(packageName: string, kept: readonly string[]): boole
   return !(kept.length === 1 && kept[0] === 'package.json' && !ALWAYS_KEPT.has(packageName))
 }
 
+/**
+ * 把「可以嵌进可执行文件」的资源复制到暂存目录。
+ * 判据是「运行期是否需要真实磁盘路径」：LibreOffice 引擎与两个子进程脚本必须留在
+ * 磁盘上，其余（包清单、cordis.patch.yml、client*.js、前端静态文件、locale、preset、
+ * 图标、Markdown）都能从 Bun 的虚拟文件系统读取。
+ * @returns 复制了多少文件、多少字节。
+ */
+export function stageEmbeddable(
+  keptPackages: ReadonlyMap<string, readonly string[]>,
+  diskOnly: ReadonlySet<string>,
+): { files: number, bytes: number } {
+  const stage = join(ROOT, EMBED_STAGE_DIR)
+  rmSync(stage, { recursive: true, force: true })
+  mkdirSync(stage, { recursive: true })
+  let files = 0
+  let bytes = 0
+  for (const [name, relativePaths] of keptPackages) {
+    // 必须留在磁盘上的包不参与嵌入（LibreOffice 引擎、子进程闭包）。
+    if (diskOnly.has(name))
+      continue
+    for (const relativePath of relativePaths) {
+      const destination = join(stage, ...name.split('/'), ...relativePath.split('/'))
+      mkdirSync(dirname(destination), { recursive: true })
+      copyFileSync(join(ROOT, 'node_modules', ...name.split('/'), ...relativePath.split('/')), destination)
+      files += 1
+      bytes += statSync(destination).size
+    }
+  }
+  return { files, bytes }
+}
+
 /** 递归收集一个包里要复制的文件（相对路径，`/` 分隔）。 */
 function collect(packageDir: string, fullCopy: boolean, keepLibJs: boolean): string[] {
   const kept: string[] = []
@@ -196,7 +325,6 @@ function collect(packageDir: string, fullCopy: boolean, keepLibJs: boolean): str
 }
 
 if (import.meta.main) {
-  const ROOT = join(import.meta.dir, '..')
   const SOURCE = join(ROOT, 'node_modules', '@deepseek-ai')
   const TARGET = join(ROOT, 'dist', 'node_modules', '@deepseek-ai')
 
@@ -210,6 +338,11 @@ if (import.meta.main) {
 
   // 子进程脚本要真实解析 import，它们的依赖闭包必须原样落到磁盘上。
   const closure = subprocessClosure(join(ROOT, 'node_modules'))
+
+  /** 每个包最终保留哪些文件；嵌入阶段复用同一份清单。 */
+  const keptPackages = new Map<string, readonly string[]>()
+  /** 必须留在磁盘上的包（含子进程闭包）。 */
+  const diskOnly = diskOnlyPackages(join(ROOT, 'node_modules'))
 
   for (const entry of readdirSync(SOURCE, { withFileTypes: true })) {
     if (!entry.isDirectory())
@@ -228,17 +361,23 @@ if (import.meta.main) {
       skipped += 1
       continue
     }
+    keptPackages.set(qualified, kept)
+    // 能嵌进 exe 的包不进磁盘：磁盘只留必须按真实路径存在的那几个。
+    if (!diskOnly.has(qualified)) {
+      skipped += 1
+      continue
+    }
     for (const relativePath of kept) {
       const destination = join(TARGET, entry.name, ...relativePath.split('/'))
-      mkdirSync(dirname(destination), { recursive: true })
-      copyFileSync(join(packageDir, ...relativePath.split('/')), destination)
+      copyPatched(join(packageDir, ...relativePath.split('/')), destination)
       files += 1
       bytes += statSync(destination).size
     }
     packages += 1
   }
 
-  // 闭包里还有非作用域的包（yaml / koffi / acorn / birpc …），它们放在 node_modules 根下。
+  // 闭包里的非作用域包（yaml / koffi / acorn / birpc …）只给子进程脚本用，
+  // 子进程按真实路径解析 import，所以它们必须留在磁盘上。
   const rootTarget = join(ROOT, 'dist', 'node_modules')
   for (const name of [...closure].sort()) {
     if (name.startsWith('@'))
@@ -246,11 +385,13 @@ if (import.meta.main) {
     const packageDir = join(ROOT, 'node_modules', name)
     if (!existsSync(join(packageDir, 'package.json')))
       continue
+    const skip = UNUSED_SUBPATHS[name] ?? []
     const kept = collect(packageDir, true, false)
+      .filter(relativePath => !skip.some(prefix => relativePath.startsWith(prefix)))
+    keptPackages.set(name, kept)
     for (const relativePath of kept) {
       const destination = join(rootTarget, name, ...relativePath.split('/'))
-      mkdirSync(dirname(destination), { recursive: true })
-      copyFileSync(join(packageDir, ...relativePath.split('/')), destination)
+      copyPatched(join(packageDir, ...relativePath.split('/')), destination)
       files += 1
       bytes += statSync(destination).size
     }
@@ -264,8 +405,16 @@ if (import.meta.main) {
     companions += 1
   }
 
+  // 嵌入暂存：compile.assets 只有包含列表、没有排除项，所以把「可以嵌进 exe」的
+  // 那部分单独复制一份，构建时整体嵌入；磁盘上只留必须按真实路径存在的东西。
+  const staged = stageEmbeddable(keptPackages, diskOnly)
+
   console.log(
-    `[assets.gen] ${packages} 个包, ${files} 个文件, ${(bytes / 1048576).toFixed(1)} MB`
+    `[assets.gen] 磁盘 ${packages} 个包, ${files} 个文件, ${(bytes / 1048576).toFixed(1)} MB`
     + `（跳过 ${skipped} 个包；引擎 ${ENGINE_PACKAGE}；伴生库 ${companions} 个）`,
+  )
+  console.log(
+    `[assets.gen] 嵌入 ${staged.files} 个文件, ${(staged.bytes / 1048576).toFixed(1)} MB`
+    + ` -> ${EMBED_STAGE_DIR}`,
   )
 }

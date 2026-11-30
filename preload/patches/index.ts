@@ -10,11 +10,12 @@ import { internalModules } from './internal-modules.ts'
 import { lazyRequire } from './lazy-require.ts'
 import { moduleLoader } from './module-loader.ts'
 import { inlineManifest, runtimeVersion } from './package-json.ts'
+import { ptcBunRuntime } from './ptc-bun-runtime.ts'
 import { ptcLaunch } from './ptc-launch.ts'
-import { ptcWorkerEnv } from './ptc-worker-env.ts'
 import { rruleCjsEntry } from './rrule.ts'
 import { sandboxRunner } from './sandbox-runner.ts'
 import { stripTypes } from './strip-types.ts'
+import { subprocessRunner } from './subprocess-runner.ts'
 import { typertRegistry } from './typert.ts'
 
 /**
@@ -31,9 +32,12 @@ const LOAD_PATCHES: readonly LoadPatch[] = [
   installAnchor,
   typertRegistry,
   hmrCanonicalPath,
-  ptcWorkerEnv,
+  // ptc-bun-runtime 必须排在 ptc-launch 之前：两者的 filter 都匹配
+  // dsh-ptc-runtime-node/lib/index.js，而 Bun 只用第一个命中的 onLoad。
+  ptcBunRuntime,
   ptcLaunch,
   sandboxRunner,
+  subprocessRunner,
   inlineManifest,
 ]
 

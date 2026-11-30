@@ -25,7 +25,7 @@ const stripTypeScriptTypes = (code, options) => {
 // 更靠后的补丁 —— Bun 只使用第一个命中的 onLoad 钩子。
 export const stripTypes: LoadPatch = {
   name: 'strip-types',
-  filter: /dsh-ptc-runtime-node[\\/]lib[\\/]index\.js$/,
+  filter: /dsh-ptc-runtime-node[\\/]lib[\\/](?:process|persistent-process|index)\.js$/,
   apply: (code) => {
     const patched = code.replace(/import\s*\{\s*stripTypeScriptTypes\s*\}\s*from\s*"node:module";/, SHIM)
     return patched === code

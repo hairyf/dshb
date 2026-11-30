@@ -5,10 +5,11 @@
   "description": "Run DeepSeek Harness on Bun, and package it into a single executable",
   "module": "index.ts",
   "bin": {
-    "dshb": "dist/dsh.exe",
-    "dsh": "dist/dsh.exe"
+    "dshb": "bin/dshb.mjs",
+    "dsh": "bin/dshb.mjs"
   },
   "files": [
+    "bin",
     "dist"
   ],
   "scripts": {

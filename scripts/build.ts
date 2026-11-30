@@ -10,12 +10,23 @@ import { join } from 'node:path'
 import { plugin } from 'bun'
 import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES, VIRTUAL_MODULES } from '../preload/patches/index.ts'
 import { applyPatchGroup, VIRTUAL_NAMESPACE } from '../preload/utils/patch.ts'
+import { EMBED_STAGE_DIR } from './assets.gen.ts'
 
 const ROOT = join(import.meta.dir, '..')
 const ENTRY = join(ROOT, 'index.ts')
 const OUTFILE = join(ROOT, 'dist', process.platform === 'win32'
   ? 'dsh.exe'
   : 'dsh')
+
+/** 是否把 dist/node_modules 嵌进可执行文件；默认关闭，见 README「资产嵌入」。 */
+const EMBED_ASSETS = process.env.DSH_BUN_EMBED_ASSETS === '1'
+
+/**
+ * 嵌入用的暂存目录：compile.assets 只有包含列表、没有排除项，
+ * 所以先把可嵌入的资源复制到 .temp/embed-stage/node_modules，再整体嵌入。
+ * 它的相对路径与 dist/node_modules 一致，嵌入后落在 <虚拟根>/node_modules。
+ */
+const EMBED_STAGE = join(ROOT, EMBED_STAGE_DIR)
 
 /** 已经打印过的补丁名，避免同一个补丁刷屏。 */
 const reported = new Set<string>()
@@ -55,7 +66,13 @@ if (import.meta.main) {
     entrypoints: [ENTRY],
     plugins: [dshBuildPlugin],
     target: 'bun',
-    compile: { outfile: OUTFILE, autoloadBunfig: false },
+    compile: {
+      outfile: OUTFILE,
+      autoloadBunfig: false,
+      assets: EMBED_ASSETS
+        ? [EMBED_STAGE]
+        : [],
+    },
   })
   for (const log of result.logs) console.error(log)
   if (!result.success) {

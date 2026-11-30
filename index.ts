@@ -4,6 +4,7 @@ import { runCli } from '@deepseek-ai/dsh/lib/bin.js'
 import './preload/toString.ts'
 import './preload/undici.ts'
 import './preload/worker.ts'
+import './preload/realpath.ts'
 import './preload/install.ts'
 
 await runCli()

@@ -6,7 +6,6 @@
 // 这里把「安装目录」和「纯路径探测解析器」挂到 globalThis，供 module-loader 补丁使用。
 //
 // 源码模式下本文件不做任何事：裸包名本来就能正常解析。
-import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, delimiter as pathDelimiter } from 'node:path'
@@ -28,7 +27,7 @@ declare global {
 
   var __DSH_LAZY_MODULES__: Record<string, unknown> | undefined
 
-  var __DSH_NODE_EXECUTABLE__: string | undefined
+  var __DSH_BUN_EXECUTABLE__: string | undefined
 }
 
 /** 源码模式：本文件在 <项目>/preload 下，项目根的 node_modules 就在上一级。 */
@@ -38,7 +37,16 @@ const isSourceMode = existsSync(join(sourceRoot, '@deepseek-ai', 'dsh', 'package
 if (!isSourceMode) {
   /** 调试开关：设置 DSH_BUN_DEBUG=1 打印解析轨迹。 */
   const debug = process.env.DSH_BUN_DEBUG === '1'
-  const installRoot = process.env.DSH_BUN_INSTALL_ROOT ?? join(dirname(process.execPath), 'node_modules')
+  // 资源可以随 exe 一起分发（磁盘），也可以被 --asset 嵌进 exe（虚拟文件系统）。
+  // 两者路径形态不同：磁盘上是 <exe 目录>/node_modules，嵌入后是 <虚拟根>/node_modules。
+  // 先看 exe 同目录有没有真包，没有就退回虚拟根——readFileSync / statSync /
+  // createRequire().resolve() 在虚拟根上都能工作，realpath 由 preload/realpath.ts 兜住。
+  const embeddedRoot = fileURLToPath(new URL('./node_modules', import.meta.url))
+  const diskRoot = join(dirname(process.execPath), 'node_modules')
+  const installRoot = process.env.DSH_BUN_INSTALL_ROOT
+    ?? (existsSync(join(diskRoot, '@deepseek-ai', 'dsh', 'package.json'))
+      ? diskRoot
+      : embeddedRoot)
   const requireFromInstall = createRequire(join(installRoot, '@deepseek-ai', 'dsh', 'package.json'))
 
   /** 包清单缓存：解析一个裸包名会反复探测同一批目录。 */
@@ -158,63 +166,16 @@ if (!isSourceMode) {
   }
 
   // 宿主会用 [process.execPath, script.js, ...] 起子进程。编译产物里 process.execPath
-  // 就是本 exe，直接跑脚本会被 dsh CLI 当成 profile 名，所以需要真正的 Node.js。
-  // 注意：不要设 BUN_BE_BUN —— 它会让沙箱 runner 以 bun 身份运行，而 runner 依赖
-  // 只有 Node 才有的模块钩子，反而把 pwsh 工具弄坏。
-
-  /**
-   * 找一个能用的 Node.js 可执行文件。
-   * 判据是 module.registerHooks 存在 —— PTC worker 与沙箱 runner 都依赖它。
-   * @returns Node 可执行文件路径；找不到返回 undefined。
-   */
-  function findNodeExecutable(): string | undefined {
-    const candidates: string[] = []
-    // 先找 PATH 与常见安装位置的独立 node.exe；DSH 自己的 node 启动器是 Electron，
-    // 需要 ELECTRON_RUN_AS_NODE 才会进入 Node 模式，而子进程的环境会被重新构造，
-    // 那个变量不一定还在，所以只能当最后备选。
-    const extensions = process.platform === 'win32'
-      ? ['.exe']
-      : ['']
-    for (const dir of (process.env.PATH ?? '').split(pathDelimiter)) {
-      if (dir.length === 0)
-        continue
-      for (const extension of extensions)
-        candidates.push(join(dir, `node${extension}`))
-    }
-    if (process.platform === 'win32') {
-      candidates.push(join(process.env.ProgramFiles ?? 'C:/Program Files', 'nodejs', 'node.exe'))
-      candidates.push(join(process.env.LOCALAPPDATA ?? '', 'Programs', 'nodejs', 'node.exe'))
-    }
-    const explicit = process.env.DSH_PTC_NODE ?? process.env.DSH_NODE_EXECUTABLE ?? process.env.NODE
-    if (explicit !== undefined && explicit.length > 0)
-      candidates.push(explicit)
-    for (const candidate of candidates) {
-      // 只要真正的 node 本体：排除 .cmd/.bat 包装器与 Electron 启动器。
-      if (candidate.length === 0 || /\.(?:cmd|bat)$/i.test(candidate) || !existsSync(candidate))
-        continue
-      if (!/^node(?:\.exe)?$/i.test(candidate.split(/[\\/]/).pop() ?? ''))
-        continue
-      try {
-        const probe = spawnSync(candidate, ['-e', 'process.stdout.write(typeof require("node:module").registerHooks)'], {
-          encoding: 'utf8',
-          timeout: 10_000,
-        })
-        if (probe.stdout === 'function') {
-          if (debug)
-            console.error('[dsh-bun] node executable', candidate)
-          return candidate
-        }
-      }
-      catch {
-        // 这个候选不可用，试下一个。
-      }
-    }
-    if (debug)
-      console.error('[dsh-bun] node executable not found')
-    return undefined
-  }
-
-  globalThis.__DSH_NODE_EXECUTABLE__ = findNodeExecutable()
+  // 就是本 exe，直接跑脚本会被 dsh CLI 当成 profile 名，所以子进程需要以 bun 身份运行。
+  //
+  // PTC worker 与沙箱 runner 原本依赖 Node 独有的 module.registerHooks，现在由
+  // preload/patches/ptc-bun-runtime.ts 在构建期改写掉，两者都能直接在 Bun 上跑，
+  // 因此不再需要系统 Node.js —— 整个分发只依赖 dsh.exe 自己。
+  //
+  // 子进程需要 BUN_BE_BUN=1 才会以 bun 运行时身份执行脚本（而不是走 dsh CLI 的 profile 解析）。
+  // 注意不能设在当前进程上：Bun 在 BUN_BE_BUN 下会改变自身的文件写入语义，
+  // 导致 dsh 写 profile 目录时 EPERM。所以只记下路径，由各 spawn 点显式传 env。
+  globalThis.__DSH_BUN_EXECUTABLE__ = process.execPath
 
   // 内嵌的 .node 释放到临时目录后 dlopen，伴生动态库按 PATH 查找；
   // 把它们放在 exe 同目录并加进 PATH，原生扩展才能加载完整。

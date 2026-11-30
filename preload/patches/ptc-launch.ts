@@ -13,9 +13,9 @@ import { replaceFunction } from '../utils/source.ts'
 
 const LAUNCH_SHIM = `	function resolveLaunch(config) {
 		if (config !== void 0) return config;
-		const node = globalThis.__DSH_NODE_EXECUTABLE__;
-		if (node !== void 0) return { kind: "node-script", executable: node };
-		return { kind: "pkg" in process ? "embedded" : "node-script", executable: process.execPath };
+		// worker 现在由 ptc-bun-runtime 补丁改造成能在 Bun 上运行，
+		// 所以直接用当前可执行文件（编译产物就是 dsh.exe 自己），不再依赖系统 Node。
+		return { kind: "node-script", executable: process.execPath };
 	}`
 
 const BOOTSTRAP_SHIM = `function scriptBootstrapArgs(fs, bootstrapPath, maxMessageBytes) {
@@ -36,7 +36,7 @@ const BOOTSTRAP_SHIM = `function scriptBootstrapArgs(fs, bootstrapPath, maxMessa
 
 export const ptcLaunch: LoadPatch = {
   name: 'ptc-launch-node',
-  filter: /dsh-ptc-runtime-node[\\/]lib[\\/]index\.js$/,
+  filter: /dsh-ptc-runtime-node[\\/]lib[\\/](?:process|persistent-process|index)\.js$/,
   apply: (code) => {
     let patched = replaceFunction(code, 'resolveLaunch', LAUNCH_SHIM)
     if (patched === undefined)
