@@ -246,6 +246,23 @@ const HTTP_ASSET_PACKAGES = new Set([
  *
  * 子进程用真实 Node 跑，按磁盘路径解析 import，所以它们的整个依赖闭包
  * （@deepseek-ai/* 那 30 多个包）也必须留在磁盘上，见 diskOnlyPackages()。
+ *
+ * ## 嵌入与否的判定规则
+ *
+ * 编译产物把资源放在虚拟根（B:/~BUN/root/node_modules），节点 fs 能读，
+ * 但**解析类 API 会失败**。实测（Bun 1.4.5，exe 内执行）：
+ *
+ * | 用法 | 嵌入后 | 结论 |
+ * | --- | --- | --- |
+ * | `createRequire(import.meta.url)("pkg")` | 正常 | 可嵌入，bundler 已打包 |
+ * | `createRequire(...).resolve("pkg")` | Cannot find module | 必须落磁盘 |
+ * | `createRequire(...).resolve.paths(pkg)` | 空数组 | 必须落磁盘 |
+ * | `import.meta.resolve("pkg/sub")` | 解析到真实 node_modules 而非虚拟根 | 目标必须落磁盘 |
+ * | `readFileSync(join(import.meta.dir, ...))` | 正常（虚拟根可读） | 可嵌入 |
+ * | 子进程按磁盘路径启动脚本 | 虚拟根不可执行 | 必须落磁盘 |
+ *
+ * 所以「用 resolve 定位资源」和「被当作脚本启动」这两类必须进本集合；
+ * 只是 require 模块的包可以放心嵌入。
  */
 export const DISK_ONLY: ReadonlySet<string> = new Set([
   ...FULL_COPY,
