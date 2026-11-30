@@ -95,7 +95,10 @@ const DOC_FILE = /^(?:README|LICENSE|NOTICE|CHANGELOG|AGENTS|CLAUDE)(?:\..*)?$/i
  * 其余 .md（README、CHANGELOG、第三方包的 doc/）只是文档，代码里即使出现
  * 也只是注释里的链接，运行期读不到文件。
  */
-const RUNTIME_MARKDOWN = /(?:^|[\\/])(?:SKILL\.md|descriptions[\\/][^\\/]*\.md)$/i
+// references/*.md 是 dsh-creation-recommendations 用 import.meta.resolve 定位的
+// UI 参考文档（main-page.md / session-tab.md / sidebar-entry.md / sidebar-right.md），
+// 属于运行期资源而不是包文档。漏掉它们会让创建推荐面板读不到提示词。
+const RUNTIME_MARKDOWN = /(?:^|[\\/])(?:SKILL\.md|descriptions[\\/][^\\/]*\.md|references[\\/][^\\/]*\.md)$/i
 
 /**
  * 按路径读取的资源目录：包里的 skills/ 与 assets/ 存放提示词、技能正文与脚手架模板，
