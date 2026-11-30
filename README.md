@@ -35,12 +35,27 @@ bun run build
 
 | 路径 | 内容 | 体积 |
 | --- | --- | ---: |
-| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 | 162 MB |
+| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 | 158 MB |
 | `dist/node_modules/**` | 只能按真实路径读取的资源：`package.json`、`cordis.patch.yml`、`lib/client*.js`、前端静态文件、locale、preset、图标、LibreOffice 引擎 | 193 MB |
 | `dist/*.dll` | 原生扩展的伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
-合计 373 MB。可执行文件里 110 MB 是 Bun 运行时本身（一个只 `console.log(1)` 的编译产物也是 110 MB），
-剩下 52 MB 才是打进 exe 的宿主 JS。
+合计 369 MB。可执行文件里 110 MB 是 Bun 运行时本身（一个只 `console.log(1)` 的编译产物也是 110 MB），
+剩下 48 MB 才是打进 exe 的宿主 JS。
+
+### 压缩只压空白与语法，绝不改标识符
+
+构建用 `minify: { whitespace: true, syntax: true }`。`dsh-api-gateway` 在 RPC 绑定时用
+`Function.prototype.toString` 提取**形参名**：
+
+```js
+const source = Function.prototype.toString.call(implementation)
+const open = source.indexOf("(")
+const close = source.indexOf(")", open + 1)
+```
+
+`minify.identifiers` 会把 `(alpha, beta, gamma)` 改成 `(a,b,c)`，RPC 参数绑定随即失效。
+实测 `whitespace` 与 `syntax` 都保留形参名（`toString()` 仍是 `"(alpha,beta,gamma)"`），
+类名 `constructor.name` 也不受影响，所以这两项是安全的。
 
 可执行文件用 `process.execPath` 定位同目录的 `node_modules`，整个 `dist` 可以整体移动。
 
