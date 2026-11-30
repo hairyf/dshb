@@ -62,25 +62,32 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: pkg-${{ matrix.slug }}
-          # 只上传包清单与 dist/，避免把整个仓库带进 artifact。
           path: |
             packages/${{ matrix.slug }}/package.json
             packages/${{ matrix.slug }}/dist
           if-no-files-found: error
           retention-days: 1
 
-  # 先把平台包发布出去，主包的 optionalDependencies 才能解析到它们。
-  # 认证走 npm Trusted Publisher（OIDC），不需要 NPM_TOKEN。
-  publish-platforms:
+  # 用 bun pm pack 打包：它会自动把 workspace:* 解析成实际版本号，
+  # 再把 tarball 交给 npm publish --provenance —— Trusted Publisher 需要 OIDC provenance，
+  # 而 bun publish 目前不支持 --provenance。
+  #
+  # 顺序：平台包先发（主包的 optionalDependencies 要能解析到它们），再发主包。
+  publish:
     needs: build
-    timeout-minutes: 30
+    timeout-minutes: 40
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -94,58 +101,42 @@ jobs:
           pattern: pkg-*
           path: packages
 
-      - name: Publish each platform package
+      - name: Publish the platform packages
         shell: bash
         run: |
           set -euo pipefail
-          # download-artifact 会把每个 artifact 解到 packages/pkg-<slug>/，
-          # 这里改名回 packages/<slug>/，让包名与目录名一致。
+          # download-artifact 把每个 artifact 解到 packages/pkg-<slug>/，改名回 packages/<slug>/。
           for dir in packages/pkg-*/; do
             slug="${dir#packages/pkg-}"
             slug="${slug%/}"
             mv "$dir" "packages/$slug"
           done
-          ls -1 packages
+          mkdir -p .release
           for dir in packages/*/; do
             slug="$(basename "$dir")"
             echo "::group::publish @dshb/$slug"
-            (cd "$dir" && npm publish --access public --provenance)
+            (cd "$dir" && bun pm pack --destination "$GITHUB_WORKSPACE/.release" --quiet)
+            echo "::endgroup::"
+          done
+          ls -1 .release
+          for tarball in .release/*.tgz; do
+            echo "::group::npm publish $(basename "$tarball")"
+            npm publish "$tarball" --access public --provenance
             echo "::endgroup::"
           done
 
-  # 平台包全部就绪后再发主包，避免用户装到「optionalDependencies 还解析不到」的版本。
-  publish-root:
-    needs: publish-platforms
-    timeout-minutes: 20
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-          registry-url: 'https://registry.npmjs.org'
-
-      # 主包只发布 bin/，不需要安装依赖或构建。
-      # 版本号与 optionalDependencies 已在打 tag 前由 bumpp 写进仓库，
-      # 这里不要再跑 build:platforms（会把 workspace:* 覆盖回去）。
-      # npm 不认识 workspace:*（那是 pnpm 的协议），发布前必须换成实际版本号，
-      # 否则用户装主包时 optionalDependencies 解析不到平台包。
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
-      - name: Rewrite workspace protocol to the released version
-        run: bun scripts/release.pin.ts
-
       - name: Publish the root package
-        run: npm publish --access public --provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .release
+          bun pm pack --destination .release --quiet
+          ls -1 .release
+          for tarball in .release/*.tgz; do
+            echo "::group::npm publish $(basename "$tarball")"
+            npm publish "$tarball" --access public --provenance
+            echo "::endgroup::"
+          done
 
       - name: Create the GitHub release
         uses: softprops/action-gh-release@v2
