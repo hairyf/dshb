@@ -2,7 +2,6 @@ import type { LoadPatch, LoadPatchGroup, ResolvePatch } from '../utils/patch.ts'
 import { groupLoadPatches } from '../utils/patch.ts'
 // 补丁汇总表。每个补丁的实现都在自己的文件里，这里只负责收集与排序。
 // 运行期（preload/plugins.ts）与构建期（preload/build.ts）共用这张表。
-import { aclSkillAssets } from './acl-skill-assets.ts'
 import { ADDON_MODULE, addonStub, VIRTUAL_SOURCE } from './addon-stub.ts'
 import { embedPatches } from './embed.ts'
 import { hmrCanonicalPath } from './hmr.ts'
@@ -11,6 +10,7 @@ import { internalModules } from './internal-modules.ts'
 import { lazyRequire } from './lazy-require.ts'
 import { moduleLoader } from './module-loader.ts'
 import { inlineManifest, runtimeVersion } from './package-json.ts'
+import { packageRelativeUrl } from './package-relative-url.ts'
 import { ptcBunRuntime } from './ptc-bun-runtime.ts'
 import { ptcLaunch } from './ptc-launch.ts'
 import { rruleCjsEntry } from './rrule.ts'
@@ -25,7 +25,7 @@ import { typertRegistry } from './typert.ts'
  */
 const LOAD_PATCHES: readonly LoadPatch[] = [
   ...embedPatches,
-  aclSkillAssets,
+  packageRelativeUrl,
   internalModules,
   lazyRequire,
   runtimeVersion,

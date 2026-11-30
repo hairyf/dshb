@@ -78,6 +78,13 @@ const DOC_FILE = /^(?:README|LICENSE|NOTICE|CHANGELOG|AGENTS|CLAUDE)(?:\..*)?$/i
  */
 const RUNTIME_MARKDOWN = /(?:^|[\\/])(?:SKILL\.md|descriptions[\\/][^\\/]*\.md)$/i
 
+/**
+ * 按路径读取的 Markdown 资源目录：包里的 skills/ 与 assets/ 存放提示词与技能正文，
+ * 代码用 `new URL('../skills/xxx.md', import.meta.url)` 直接读，文件名不固定，
+ * 所以整个目录都要保留（不能只认 SKILL.md）。
+ */
+const RUNTIME_MARKDOWN_DIRS = /(?:^|[\\/])(?:skills|assets)[\\/]/i
+
 /** 当前平台的原生引擎包名；其它平台的引擎不随本次构建分发。 */
 export const ENGINE_PACKAGE = `libreoffice-kit-${process.platform}-${process.arch}`
 
@@ -309,8 +316,11 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
     // 文档一律剔除；只有运行期真的会读的 Markdown（SKILL.md、issue 说明）例外。
     if (DOC_FILE.test(name) && !RUNTIME_MARKDOWN.test(parts.join('/')))
       return false
-    if (/\.md$/i.test(name) && !RUNTIME_MARKDOWN.test(parts.join('/')))
-      return false
+    if (/\.md$/i.test(name)) {
+      const path = parts.join('/')
+      if (!RUNTIME_MARKDOWN.test(path) && !RUNTIME_MARKDOWN_DIRS.test(path))
+        return false
+    }
     // koffi 的入口就在 src/koffi/ 下，那个目录必须留；
     // 其余 src / vendor / sources 只放源码与测试，运行期读不到。
     const inKoffiEntry = parts[0] === 'src' && parts[1] === 'koffi'
@@ -344,8 +354,10 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
   if (/^client.*\.js$/.test(name))
     return true
   // Markdown 只放行运行期会读的那几种，其余（README/CHANGELOG/doc）不进分发。
-  if (/\.md$/i.test(name))
-    return RUNTIME_MARKDOWN.test(parts.join('/'))
+  if (/\.md$/i.test(name)) {
+    const path = parts.join('/')
+    return RUNTIME_MARKDOWN.test(path) || RUNTIME_MARKDOWN_DIRS.test(path)
+  }
   const dot = name.lastIndexOf('.')
   return dot !== -1 && KEPT_EXTENSIONS.has(name.slice(dot).toLowerCase())
 }
