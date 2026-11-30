@@ -136,28 +136,13 @@ jobs:
       # 这里不要再跑 build:platforms（会把 workspace:* 覆盖回去）。
       # npm 不认识 workspace:*（那是 pnpm 的协议），发布前必须换成实际版本号，
       # 否则用户装主包时 optionalDependencies 解析不到平台包。
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
       - name: Rewrite workspace protocol to the released version
-        shell: bash
-        run: |
-          set -euo pipefail
-          node -e "
-            const fs = require('node:fs');
-            const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-            const version = pkg.version;
-            const deps = pkg.optionalDependencies ?? {};
-            const names = Object.keys(deps);
-            if (names.length !== 6) {
-              console.error('expected 6 platform packages, got', names.length);
-              process.exit(1);
-            }
-            for (const name of names) deps[name] = version;
-            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '
-');
-            console.log('optionalDependencies ->', version);
-            console.log(names.join('
-'));
-          "
-          grep -A7 optionalDependencies package.json
+        run: bun scripts/release.pin.ts
 
       - name: Publish the root package
         run: npm publish --access public --provenance
