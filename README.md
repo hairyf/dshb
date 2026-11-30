@@ -19,7 +19,7 @@
 - 🚀 **单文件分发**：宿主 CLI 与全部插件打入单一可执行文件，磁盘仅保留必须按真实路径读取的资源
 - 🧭 **参数原样透传**：`dshb web --port 3085` 等价于 `dsh web --port 3085`（profile 在前，选项在后）
 - 🙅 **零依赖子进程**：通过 `BUN_BE_BUN=1` 复用 `dsh.exe` 自身执行子进程脚本
-- 👜 **跨平台预编译**：按 `os`/`cpu` 分发 `@dshb/<slug>` 平台包，支持 `npx dshb` 开箱即用
+- 👜 **跨平台预编译**：按 `os`/`cpu` 分发 `@dshb/<slug>` 平台包，支持 `npx @dshb/dsh` 开箱即用
 - 📦 **按需资源裁剪**：剔除源码、测试、类型声明、sourcemap 及纯文档
 - 🔌 **补丁式兼容层**：上游升级仅影响命中的补丁，支持一键自检
 - ⚡ **高性能服务**：首字响应（HTTP 200）、空闲内存与并发吞吐全面领先官方运行时
@@ -30,16 +30,15 @@
 ### 1. 直接运行（免安装）
 
 ```bash
-npx dshb --help
-npx dshb headless "run the tests"
-npx dshb web --port 3085 --no-open
-
+npx @dshb/dsh --help
+npx @dshb/dsh headless "run the tests"
+npx @dshb/dsh web --port 3085 --no-open
 ```
 
 ### 2. 全局安装
 
 ```bash
-npm i -g dshb     # 或 pnpm add -g dshb / bun add -g dshb
+npm i -g @dshb/dsh     # 或 pnpm add -g @dshb/dsh / bun add -g @dshb/dsh
 dshb web
 # or
 dsh web
@@ -52,22 +51,20 @@ dsh web
 ```bash
 bun install
 bun index.ts web --port 3085
-
 ```
 
 ### 4. 构建产物
 
-> [!WARNING]
-> **当前默认构建产物无法直接启动**：`scripts/assets.gen.ts` 已停止将可嵌入资源写入 `dist/node_modules`，但 `DSH_BUN_EMBED_ASSETS` 仍默认关闭，直接运行 `bun run build` 会在启动时报 `cannot resolve profile bundle "@deepseek-ai/dsh-base"`。
-> 请显式开启嵌入进行构建（详见[资源裁剪与资产嵌入](https://www.google.com/search?q=%233-%E8%B5%84%E6%BA%90%E8%A3%81%E5%89%AA%E4%B8%8E%E8%B5%84%E4%BA%A7%E5%B5%8C%E5%85%A5)）：
-> ```bash
-> DSH_BUN_EMBED_ASSETS=1 bun run build
-> 
-> ```
-> 
-> 
+`bun run build` 依次执行：生成平台清单 → 内置插件注册表 → 磁盘资源 → 编译可执行文件。
+默认不嵌入资源，产出「exe + `dist/node_modules`」两件套；设 `DSH_BUN_EMBED_ASSETS=1` 则把
+无需真实路径的资源嵌进 exe（exe 变大、磁盘变小，见[资源裁剪与资产嵌入](#3-资源裁剪与资产嵌入)）。
 
-构建产出位于 `dist/` 目录（合计 379 MB）：
+```bash
+bun run build                          # exe 128 MB + 磁盘 196 MB
+DSH_BUN_EMBED_ASSETS=1 bun run build   # exe 164 MB + 磁盘 196 MB
+```
+
+构建产出位于 `@dshb/<slug>/dist/` 目录（合计 379 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
@@ -129,7 +126,7 @@ dist\dsh.exe web --port 3080
 
 ### 2. 编译配置与路径兼容
 
-* **保留形参名的压缩**：构建配置 `minify: { whitespace: true, syntax: true }`，**禁用 `identifiers**`（`dsh-api-gateway` 依赖 `Function.prototype.toString` 提取 RPC 形参名）。
+* **保留形参名的压缩**：构建配置 `minify: { whitespace: true, syntax: true }`，**禁用 `identifiers`**（`dsh-api-gateway` 依赖 `Function.prototype.toString` 提取 RPC 形参名）。
 * **包内相对路径**（`preload/patches/package-relative-url.ts`）：将基于 `import.meta.url` 的资源寻址重写为三段回退：`原路径` → `嵌入根/node_modules/<pkg>/` → `磁盘安装目录`（`__DSH_INSTALL_ROOT__` 已含 `node_modules` 层级）。
 * **`exports` 通配符兜底**（`preload/utils/manifest.ts`）：Bun 1.4.5 的 `createRequire().resolve()` 不支持 `"./assets/*"` 通配符映射，通过 `shimExportsWildcard()` 手工解析兜底。**必须与 `inlinePackageManifest()` 同处一个补丁**（Bun 仅执行首个命中的 `onLoad`）。
 
@@ -137,7 +134,7 @@ dist\dsh.exe web --port 3080
 
 * **运行期按需裁剪**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包（包数 48 → 21，文件数 1436 → 1076）；仅保留运行期读取的 `SKILL.md` 与 `descriptions/*.md`；`skills/`、`assets/`、`templates/` 因存在动态路径拼装，整目录保留。
 * **嵌入与磁盘分离**：开启 `DSH_BUN_EMBED_ASSETS=1` 时，`stageEmbeddable()` 将可嵌入资源（约 3877 文件 / 35 MB）暂存至 `.temp/embed-stage/node_modules` 后打入 exe（`preload/realpath.ts` 拦截 `realpathSync` 避免访问虚拟盘符 `B:\` 报 `ENOENT`）。以下三类永久保留在磁盘（`DISK_ONLY`）：
-1. **HTTP 静态资源与 `lib/client*.js**`：`createReadStream` 无法读取 `B:\~BUN` 虚拟路径；
+1. **HTTP 静态资源与 `lib/client*.js`**：`createReadStream` 无法读取 `B:\~BUN` 虚拟路径；
 2. **子进程脚本**：需真实文件路径供运行时加载；
 3. **LibreOffice 引擎**：177 MB 独立二进制文件，无法嵌入。
 
@@ -151,7 +148,8 @@ dist\dsh.exe web --port 3080
 ### 5. 跨平台原生分发
 
 * 因依赖 LibreOffice、sharp、node-pty、koffi 等原生模块，必须在六大平台（`linux`/`win32`/`darwin` × `x64`/`arm64`）原生构建（不支持 musl）。
-* **发布顺序**：必须先发布 6 个 `@dshb/<slug>` 平台包，再发布主包 `dshb`，确保 `optionalDependencies` 正常解析。
+* **发布顺序**：必须先发布 6 个 `@dshb/<slug>` 平台包，再发布主包 `@dshb/dsh`，确保 `optionalDependencies` 正常解析。
+* **主包不含二进制**：`@dshb/dsh` 只发布 `bin/dshb.mjs`，平台包只发布 `dist/`（不声明 `bin`）。仓库内用 `workspace:*` 引用，发布时由 npm 替换为实际版本号。
 
 ## Directory Structure
 
@@ -176,13 +174,17 @@ scripts/
   build.ts                  打包主脚本（Bun.build --compile）
   assets.gen.ts             生成 dist/node_modules 与嵌入暂存目录
   builtins.gen.ts           生成内置插件注册表
-  platforms.ts / .gen.ts    平台目标定义与 packages/* 清单生成
-  package.platform.ts       生成当前平台分发目录
+  platforms.ts              平台目标定义（6 个 os/cpu 组合）
+  platforms.gen.ts          生成 packages/* 清单与主包 optionalDependencies
+  package.platform.ts       生成当前平台分发目录 packages/<slug>/dist
   checks.ts                 补丁完整性自检
   benchmark.ts              性能基线测试
+packages/
+  <slug>/package.json       平台包清单（os/cpu 限定，只含 dist/）
+  <slug>/dist/              构建产物（.gitignore 忽略，由 CI 生成）
 tests/smoke.test.ts         冒烟测试
+bumpp.config.ts             版本发布配置
 .github/workflows/          CI（三平台验证）与 Release（六平台构建发布）
-
 ```
 
 ## 已验证功能
@@ -203,18 +205,17 @@ tests/smoke.test.ts         冒烟测试
 
 ## 已知限制
 
-* **默认构建未开启资产嵌入**：直接运行 `bun run build` 产出的 exe 无法启动，需附加 `DSH_BUN_EMBED_ASSETS=1`。
 * **冷启动略慢于 Node**：同机实测 241 ms vs 101 ms（源于单文件加载解析 18.8 MB JS 的开销，服务启动后性能反超）。
 * **不支持 HMR**：JSC 无可替换的 ESM 模块缓存，插件降级为仅加载不监听。
 * **平台与组件差异**：
-* 不分发 `@deepseek-ai/libreoffice-kit-wasm`（使用当前平台原生引擎）；
-* Windows 暂不支持 `@deepseek-ai/node-addon-system`（无对应平台包）；
-* 不支持 `musl` 系统（上游无对应 LibreOffice 引擎）。
+  * 不分发 `@deepseek-ai/libreoffice-kit-wasm`（使用当前平台原生引擎）；
+  * Windows 暂不支持 `@deepseek-ai/node-addon-system`（无对应平台包）；
+  * 不支持 `musl` 系统（上游无对应 LibreOffice 引擎）。
 
 
 * **Windows 权限要求**：
-* 命令工具依赖 Windows ACL 沙箱，若无目录权限会报 `SetNamedSecurityInfoW failed (Win32 5)`，需修复目录 ACL 或改用 `danger-full-access`；
-* 构建目录不可带有 **Low 完整性标签**（否则产物继承标签导致写文件报 `EPERM`），可执行 `icacls <dir> /setintegritylevel "(OI)(CI)Medium"` 修复后重编。
+  * 命令工具依赖 Windows ACL 沙箱，若无目录权限会报 `SetNamedSecurityInfoW failed (Win32 5)`，需修复目录 ACL 或改用 `danger-full-access`；
+  * 构建目录不可带有 **Low 完整性标签**（否则产物继承标签导致写 profile 报 `EPERM`），可执行 `icacls <dir> /setintegritylevel "(OI)(CI)Medium"` 修复后重编。
 
 
 
@@ -226,11 +227,10 @@ bun run test                 # 运行冒烟测试
 bun run lint                 # 代码检查（ESLint）
 bun run typecheck            # 类型检查（bun check）
 bun run check:patches        # 补丁匹配自检
-bun run build                # 构建产物（需配合 DSH_BUN_EMBED_ASSETS=1）
+bun run build                # 构建产物（设 DSH_BUN_EMBED_ASSETS=1 可嵌入资源）
 bun run benchmark            # 运行性能基线（需先完成 build）
 bun run package:platform     # 生成当前平台分发包目录（packages/<slug>/dist）
 bun run release              # 升级版本、打 tag 并推送（bumpp）
-
 ```
 
 ### 上游 `dsh` 升级指南
@@ -254,11 +254,11 @@ bun run check:patches
 
 MIT License © 2026-PRESENT [Hairyf](https://github.com/hairyf)
 
-[npm-version-src]: https://img.shields.io/npm/v/dshb?style=flat&colorA=080f12&colorB=1fa669
-[npm-version-href]: https://npmjs.com/package/dshb
-[npm-downloads-src]: https://img.shields.io/npm/dm/dshb?style=flat&colorA=080f12&colorB=1fa669
-[npm-downloads-href]: https://npmjs.com/package/dshb
-[license-src]: https://img.shields.io/npm/l/dshb?style=flat&colorA=080f12&colorB=1fa669
-[license-href]: https://npmjs.com/package/dshb
+[npm-version-src]: https://img.shields.io/npm/v/@dshb/dsh?style=flat&colorA=080f12&colorB=1fa669
+[npm-version-href]: https://npmjs.com/package/@dshb/dsh
+[npm-downloads-src]: https://img.shields.io/npm/dm/@dshb/dsh?style=flat&colorA=080f12&colorB=1fa669
+[npm-downloads-href]: https://npmjs.com/package/@dshb/dsh
+[license-src]: https://img.shields.io/npm/l/@dshb/dsh?style=flat&colorA=080f12&colorB=1fa669
+[license-href]: https://npmjs.com/package/@dshb/dsh
 [ci-src]: https://github.com/hairyf/dsh-bun/actions/workflows/ci.yml/badge.svg
 [ci-href]: https://github.com/hairyf/dsh-bun/actions/workflows/ci.yml
