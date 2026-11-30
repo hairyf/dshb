@@ -1,24 +1,30 @@
-// 把仓库根的 dist/ 移进当前平台的发布包目录。
-//
-// 用 rename（移动）而不是复制：dist/ 有近 200 MB，复制既慢又多占一份空间，
-// 而且会让「仓库根还有没有产物」变得含糊。移动之后仓库根不再有 dist/。
+// 为当前平台产出可分发的平台包内容。
 //
 // 必须在**目标平台原生运行**：libreoffice 引擎、sharp、node-pty、koffi 都是
-// 平台原生模块，交叉编译拿不到对应产物。CI 的 matrix 里每个平台跑一次。
+// 平台原生模块，交叉编译拿不到对应产物。CI 的 matrix 里每个平台跑一次本脚本。
 //
-// 产出：
+// 产出（与仓库内 dist/ 的布局完全一致，所以二进制用 process.execPath 就能找到资源）：
 //   packages/<slug>/dist/dsh[.exe]
-//   packages/<slug>/dist/vendor/**        运行期资源（原名 node_modules）
-//   packages/<slug>/dist/*.dll            伴生动态库
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
+//   packages/<slug>/dist/vendor/**
+//   packages/<slug>/dist/*.dll
+//
+// 资源目录叫 vendor 而不是 node_modules：npm/bun 打包时无条件排除任何名为
+// node_modules 的目录，即使 files 字段显式写了也打不进去。
+//
+// 只复制这三类内容，不整目录 cpSync：dist/ 里可能有调试日志等临时文件，
+// 整目录复制会把它们带进发布包。
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
-import { currentTarget, RUNTIME_DIR } from './platforms.ts'
-import { mb, ok, step } from './report.ts'
+import { currentTarget } from './platforms.ts'
+import { count, mb, ok, step } from './report.ts'
 
 const ROOT = join(import.meta.dir, '..')
 const DIST = join(ROOT, 'dist')
 const PACKAGES = join(ROOT, 'packages')
+
+/** 发布包里的运行期资源目录名（避开 npm 对 node_modules 的强制排除）。 */
+export const VENDOR_DIR = 'vendor'
 
 /** 目录大小，用于构建报告。 */
 function directorySize(dir: string): number {
@@ -40,33 +46,33 @@ if (import.meta.main) {
   }
 
   if (!existsSync(DIST)) {
-    console.error('[platforms] 缺少 dist/，先运行 bun run build:binary')
+    console.error('[platforms] 缺少 dist/，先运行 bun run build')
     process.exit(1)
   }
 
   const outDir = join(PACKAGES, target.slug)
   const distOut = join(outDir, 'dist')
 
-  step('Platform Package', 'package')
-
-  // 清掉上一次的产物，只保留 package.json（由 platforms.gen.ts 生成）。
+  // 清空上一次的产物，避免残留文件混进发布包。
   rmSync(distOut, { recursive: true, force: true })
-  mkdirSync(outDir, { recursive: true })
+  mkdirSync(distOut, { recursive: true })
 
-  // 资源目录改名：npm/bun 打包无条件排除 node_modules，改名才能进 tarball。
-  const modules = join(DIST, 'node_modules')
-  if (existsSync(modules))
-    renameSync(modules, join(DIST, RUNTIME_DIR))
-
-  // 整个 dist/ 一次移动过去 —— 二进制、资源、伴生库都在里面。
-  renameSync(DIST, distOut)
-
-  const binary = join(distOut, target.binary)
+  const binary = join(DIST, target.binary)
   if (!existsSync(binary)) {
-    console.error(`[platforms] 缺少编译产物 ${binary}`)
+    console.error(`[platforms] 缺少编译产物 ${binary}，先运行 bun run build`)
     process.exit(1)
   }
+
+  step('Platform Package', 'package')
+  copyFileSync(binary, join(distOut, target.binary))
   ok(`Binary: dist/${target.binary}`)
-  ok(`Runtime: dist/${RUNTIME_DIR} (${mb(directorySize(join(distOut, RUNTIME_DIR)))})`)
+
+  // 运行期资源：只复制 node_modules（改名为 vendor），以及 dist/ 顶层的伴生动态库。
+  cpSync(join(DIST, 'node_modules'), join(distOut, VENDOR_DIR), { recursive: true })
+  const libs = readdirSync(DIST, { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.endsWith('.dll'))
+  for (const lib of libs) copyFileSync(join(DIST, lib.name), join(distOut, lib.name))
+  ok(`Companion libs: ${count(libs.length)}`)
+
   ok(`Package: packages/${target.slug} (${mb(directorySize(outDir))})`)
 }

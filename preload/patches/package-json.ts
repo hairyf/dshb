@@ -39,44 +39,14 @@ export const inlineManifest: LoadPatch = {
   requires: [
     // 上游 dsh-client-modules 的资源定位调用；改了实现就说明兜底需要重新审视。
     'createRequire(record.meta.manifestPath).resolve(',
-    // 前端包目录定位；rewritePackageAssetLookup 依赖这个形状。
-    'path: createRequire(baseUrl).resolve(',
   ],
   apply: (code, filePath) => {
-    // 所有改写必须在同一遍里完成：Bun 只用第一个命中的 onLoad，
-    // 单独开窄 filter 会抢走整个文件，其余改写就永远不会跑。
+    // 两个改写必须在同一遍里完成：Bun 只用第一个命中的 onLoad，
+    // 单独开窄 filter 会抢走整个文件，另一个改写就永远不会跑。
     const inlined = inlinePackageManifest(code, filePath) ?? code
     const shimmed = shimExportsWildcard(inlined) ?? inlined
-    const located = rewritePackageAssetLookup(shimmed) ?? shimmed
-    return located === code
+    return shimmed === code
       ? undefined
-      : located
+      : shimmed
   },
-}
-
-/**
- * dsh-client-modules 用 `createRequire(baseUrl).resolve('<pkg>/package.json')`
- * 定位前端包目录，再用 createReadStream 按 /plugins/<pkg>/assets/* 流式返回。
- * 编译产物里 baseUrl 指向虚拟根，Bun 的 createRequire().resolve() 解析不到磁盘上的
- * 裸包名，于是这些资源一律 404（logo、引导图全裂）。
- *
- * 改成优先走 preload/install.ts 挂好的纯路径解析器：它按安装根（exe 同目录的
- * vendor/）逐级探测并返回 file URL，这里转回真实路径，createReadStream 才读得到。
- *
- * @param code 已内联清单的源码。
- * @returns 改写后的源码；没有可改写的调用时返回 undefined。
- */
-function rewritePackageAssetLookup(code: string): string | undefined {
-  // 上游源码里是模板字符串，这里用普通字符串拼出来，避免 linter 误判成插值。
-  const ORIGINAL = `path: createRequire(baseUrl).resolve(\`\${expectedPackageName}/package.json\`),`
-  if (!code.includes(ORIGINAL))
-    return undefined
-  const REPLACEMENT = [
-    'path: (() => {',
-    '\tconst resolved = globalThis.__DSH_RESOLVE_SPECIFIER__?.(expectedPackageName + "/package.json", baseUrl);',
-    '\tif (resolved !== void 0) return fileURLToPath(resolved);',
-    '\treturn createRequire(baseUrl).resolve(expectedPackageName + "/package.json");',
-    '})(),',
-  ].join('\n')
-  return code.replace(ORIGINAL, REPLACEMENT)
 }

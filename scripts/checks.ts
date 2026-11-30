@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import process from 'node:process'
 import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES } from '../preload/patches/index.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
-import { ANCHOR_PACKAGES, NATIVE_LAZY_PACKAGES } from './assets.gen.ts'
+import { NATIVE_LAZY_PACKAGES } from './assets.gen.ts'
 import { count, fail, ok, warn } from './report.ts'
 
 const ROOT = join(import.meta.dir, '..')
@@ -129,8 +129,6 @@ export function checkPatches(verbose = true): PatchReport {
     }
   }
 
-  failures += checkAnchorPackages(verbose)
-
   return {
     applied: appliedGroups,
     files: appliedFiles,
@@ -138,43 +136,6 @@ export function checkPatches(verbose = true): PatchReport {
     resolved: RESOLVE_PATCHES.length,
     failures,
   }
-}
-
-/**
- * 校验锚点包（dsh 自身与两个 bundle）的入口文件都在。
- *
- * 上游 dsh-app-boot 用 `createRequire(安装锚点).resolve.paths()` 按包名找 bundle，
- * 找不到就把整个 profile 静默跳过——服务照样起来，但 Web UI 与核心插件全没了。
- * 这类失效必须在这里大声中断构建，而不是等到运行期才发现。
- *
- * @param verbose 是否打印逐项明细。
- * @returns 失败项数量。
- */
-function checkAnchorPackages(verbose: boolean): number {
-  let failures = 0
-  for (const name of ANCHOR_PACKAGES) {
-    const dir = join(ROOT, 'node_modules', '@deepseek-ai', name)
-    const manifest = join(dir, 'package.json')
-    if (!existsSync(manifest)) {
-      if (verbose)
-        fail(`MISS anchor   @deepseek-ai/${name}: 找不到 package.json`)
-      failures += 1
-      continue
-    }
-    // bundle 的入口是 lib/index.js；dsh 自身的入口由 bin 字段指定。
-    const entry = name === 'dsh'
-      ? 'lib/bin.js'
-      : 'lib/index.js'
-    if (!existsSync(join(dir, entry))) {
-      if (verbose)
-        fail(`MISS anchor   @deepseek-ai/${name}: 缺少入口 ${entry}`)
-      failures += 1
-      continue
-    }
-    if (verbose)
-      ok(`anchor        @deepseek-ai/${name}`)
-  }
-  return failures
 }
 
 if (import.meta.main) {

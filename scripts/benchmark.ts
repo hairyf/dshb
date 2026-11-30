@@ -5,18 +5,10 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import process from 'node:process'
-import { currentTarget } from './platforms.ts'
 
 const ROOT = join(import.meta.dir, '..')
 const IS_WINDOWS = process.platform === 'win32'
-const TARGET = currentTarget()
-if (TARGET === undefined) {
-  console.error(`[benchmark] 不支持的平台: ${process.platform}-${process.arch}`)
-  process.exit(1)
-}
-const DIST = join(ROOT, 'packages', TARGET.slug, 'dist')
-const BINARY = join(DIST, TARGET.binary)
+const BINARY = join(ROOT, 'dist', `dsh${IS_WINDOWS ? '.exe' : ''}`)
 
 /** 一次服务测量的结果。 */
 export interface ServerSample {
@@ -211,7 +203,7 @@ async function main(): Promise<void> {
   }
 
   const binaryMb = toMb(statSync(BINARY).size)
-  const modulesBytes = directorySize(join(DIST, 'node_modules'))
+  const modulesBytes = directorySize(join(ROOT, 'dist', 'node_modules'))
 
   console.log('=== dshb 性能基线 ===\n')
   console.log(`平台 ${process.platform}-${process.arch}，Bun ${Bun.version}\n`)
