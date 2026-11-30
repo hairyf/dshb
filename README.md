@@ -95,6 +95,40 @@ exe 自身（`file:///B:/~BUN/root/dsh.exe`），于是 `../skills/x.md` 解析�
 
 注意 `__DSH_INSTALL_ROOT__` 本身已经是 `.../node_modules`，拼路径时不要再加一层。
 
+### Bun 与 Node 的 `createRequire().resolve()` 差异
+
+上游 `dsh-client-modules` 这样定位前端静态资源：
+
+```js
+createRequire(record.meta.manifestPath).resolve(`${pkg}/assets/${assetPath}`)
+```
+
+包的 `package.json` 声明了通配符子路径 `"./assets/*": "./lib/assets/*"`。同一份清单下：
+
+| 运行时 | 结果 |
+| --- | --- |
+| Node | 解析到 `lib/assets/*.webp` |
+| Bun 1.4.5 | `Cannot find module` |
+
+Bun 的 `createRequire().resolve()` **不做 exports 通配符映射**，于是
+`/plugins/<pkg>/assets/*` 一律 404（引导页、品牌图全部加载不出来）。
+
+`preload/utils/manifest.ts` 的 `shimExportsWildcard()` 给这个调用套一层兜底：
+原解析失败时读包的 `exports` 表，按 `./x/*` 规则手工映射一次；命中不了就原样抛出。
+
+**它必须和 `inlinePackageManifest()` 在同一个补丁里**——Bun 只用第一个命中的 `onLoad`，
+单独开一个窄 filter 会抢走 `dsh-client-modules/lib/index.js`，让 `../package.json`
+失去内联，启动直接失败（`Cannot find module '../package.json'`）。
+
+### 前端资源包必须留在磁盘
+
+`createReadStream()` 读不到 `B:/~BUN` 里的嵌入资产，`createRequire()` 也只认真实
+`node_modules`。所以带 `assets/` 且通过 HTTP 路由提供的前端包（引导页、品牌图）
+必须整包留在磁盘上，见 `scripts/assets.gen.ts` 的 `HTTP_ASSET_PACKAGES`。
+
+图片扩展名（`.webp` `.avif` `.jpg` `.jpeg` `.gif`）也在 `KEPT_EXTENSIONS` 里，
+否则 `keep()` 会把它们剪掉。
+
 ### 关于资产嵌入
 
 Bun 的 `--asset` 能把文件嵌进可执行文件，运行期用 `readFileSync(new URL('./x', import.meta.url))`
