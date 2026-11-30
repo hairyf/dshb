@@ -169,15 +169,17 @@ jobs:
           # 暂存区（需要人工 npm stage approve 才正式上线）；未启用时它就是直接发布。
           # 两种配置都用同一条命令，行为由 npmjs.com 上的设置决定。
           # 重跑 workflow 时平台包可能已发布；npm 没有 --tolerate-republish 这个 CLI 选项，
-          # 只能自己判断：版本已存在就跳过，让后续步骤（主包）继续。
-          for tarball in .release/*.tgz; do
-            name=$(basename "$tarball" .tgz)
-            pkg=$(node -p "require('./packages/' + '${name#dshb-}' .replace(/-\d+\.\d+\.\d+.*$/, '') + '/package.json').name" 2>/dev/null || echo "")
-            version=$(node -p "require('./packages/' + '${name#dshb-}' .replace(/-\d+\.\d+\.\d+.*$/, '') + '/package.json').version" 2>/dev/null || echo "")
-            if [ -n "$pkg" ] && npm view "$pkg@$version" version >/dev/null 2>&1; then
+          # 这里按目录里的清单判断：版本已在 registry 上就跳过，让主包继续发布。
+          for dir in packages/*/; do
+            slug=$(basename "$dir")
+            pkg=$(node -p "require('./${dir}package.json').name")
+            version=$(node -p "require('./${dir}package.json').version")
+            if npm view "$pkg@$version" version >/dev/null 2>&1; then
               echo "$pkg@$version already published, skipping"
               continue
             fi
+            tarball=$(ls .release/*"$slug"*.tgz 2>/dev/null | head -1)
+            test -n "$tarball" || { echo "no tarball for $slug"; ls -1 .release; exit 1; }
             echo "::group::npm publish $(basename "$tarball")"
             npm publish "$tarball" --access public --provenance
             echo "::endgroup::"
