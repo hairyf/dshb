@@ -49,7 +49,7 @@ for (const profileName of Object.keys(PROFILE_TEMPLATES)) {
       cwd: root,
       home: SCAN_HOME,
       startedBundles: profile.layers.map(layer => layer.packageName),
-      overlays: [],
+      overlayPaths: [],
       telemetryDisabledEnv: undefined,
     }, profile)
     collectNames(patches as PatchOptions[], specs)
