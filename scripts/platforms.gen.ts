@@ -3,7 +3,7 @@
 // 布局（npm 多平台分发的标准做法，与 @deepseek-ai/libreoffice-kit 一致）：
 //   packages/<slug>/dist/dsh[.exe]   编译产物
 //   packages/<slug>/dist/node_modules 运行期资源
-//   根 package.json                   dshb，optionalDependencies 引用全部 8 个平台包
+//   根 package.json                   @dshb/dsh，optionalDependencies 引用全部 6 个平台包
 //
 // 二进制由 CI 在**各自平台原生构建**（不能交叉编译：libreoffice 引擎、sharp、
 // node-pty、koffi 都是平台原生模块，交叉编译拿不到对应产物）。
@@ -11,6 +11,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PLATFORM_SCOPE, PLATFORM_TARGETS, platformPackageName, ROOT_PACKAGE } from './platforms.ts'
+import { count, ok, step } from './report.ts'
 
 const ROOT = join(import.meta.dir, '..')
 const PACKAGES = join(ROOT, 'packages')
@@ -73,5 +74,6 @@ if (import.meta.main) {
   root.files = ['bin']
   writeFileSync(rootPath, `${JSON.stringify(root, null, 2)}\n`)
 
-  console.log(`[platforms] ${PLATFORM_TARGETS.length} 个平台包 + 主包 optionalDependencies -> v${version}`)
+  step('Platform Packages', 'platforms')
+  ok(`Generated ${count(PLATFORM_TARGETS.length)} platform packages & optionalDependencies`)
 }

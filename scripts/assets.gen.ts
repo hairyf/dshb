@@ -13,6 +13,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { embedCompanions } from '../preload/patches/embed.ts'
 import { LOAD_PATCH_GROUPS } from '../preload/patches/index.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
+import { count, mb, ok, step } from './report.ts'
 
 /**
  * 复制一个文件到分发目录；JS 文件先过一遍构建期补丁。
@@ -568,12 +569,8 @@ if (import.meta.main) {
   // 那部分单独复制一份，构建时整体嵌入；磁盘上只留必须按真实路径存在的东西。
   const staged = stageEmbeddable(keptPackages, diskOnly)
 
-  console.log(
-    `[assets.gen] 磁盘 ${packages} 个包, ${files} 个文件, ${(bytes / 1048576).toFixed(1)} MB`
-    + `（跳过 ${skipped} 个包；引擎 ${ENGINE_PACKAGE}；伴生库 ${companions} 个）`,
-  )
-  console.log(
-    `[assets.gen] 嵌入 ${staged.files} 个文件, ${(staged.bytes / 1048576).toFixed(1)} MB`
-    + ` -> ${EMBED_STAGE_DIR}`,
-  )
+  step('Static Assets', 'assets')
+  ok(`Scanned disk: ${count(packages)} packages, ${count(files)} files (${mb(bytes)}), skipped ${count(skipped)} packages`)
+  ok(`Native deps: engine ${ENGINE_PACKAGE}, ${count(companions)} companion libs`)
+  ok(`Embedded assets: ${count(staged.files)} files (${mb(staged.bytes)}) -> ${EMBED_STAGE_DIR}`)
 }

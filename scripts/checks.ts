@@ -4,10 +4,26 @@
 // 这里对当前 node_modules 逐条试跑，命中数为 0（MISS）或补丁顺序被遮蔽（SHADOW）都算失败。
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import process from 'node:process'
 import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES } from '../preload/patches/index.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
+import { count, fail, ok, warn } from './report.ts'
 
 const ROOT = join(import.meta.dir, '..')
+
+/** 自检结果，供构建编排器汇总。 */
+export interface PatchReport {
+  /** 实际生效的补丁组数。 */
+  readonly applied: number
+  /** 生效的补丁涉及的文件数。 */
+  readonly files: number
+  /** 只在该包被打包时才命中的补丁（命中 0 属正常）。 */
+  readonly skipped: readonly string[]
+  /** 模块解析重定向补丁数。 */
+  readonly resolved: number
+  /** 失败项数量；0 表示全部命中且无遮蔽。 */
+  readonly failures: number
+}
 
 /** 递归列出目录下的文件。 */
 function* walk(dir: string): Generator<string> {
@@ -21,13 +37,17 @@ function* walk(dir: string): Generator<string> {
 
 /**
  * 统计每个补丁的命中数，并检查补丁顺序。
- * @returns 失败项数量；0 表示全部命中且无遮蔽。
+ * @param verbose 是否逐组打印明细（独立运行时为 true）。
+ * @returns 自检结果。
  */
-export function checkPatches(): number {
+export function checkPatches(verbose = true): PatchReport {
   const files = [
     ...walk(join(ROOT, 'node_modules', '@deepseek-ai')),
   ].filter(path => /\.(?:js|mjs|cjs)$/.test(path))
   let failures = 0
+  let appliedGroups = 0
+  let appliedFiles = 0
+  const skipped: string[] = []
 
   for (const group of LOAD_PATCH_GROUPS) {
     const names = group.patches.map(patch => patch.name).join(', ')
@@ -48,7 +68,8 @@ export function checkPatches(): number {
       for (const marker of patch.requires ?? []) {
         if (hitContents.some(code => code.includes(marker)))
           continue
-        console.log(`MISS marker  ${patch.name}: 上游源码里已找不到 ${JSON.stringify(marker.slice(0, 60))}`)
+        if (verbose)
+          fail(`MISS marker  ${patch.name}: 上游源码里已找不到 ${JSON.stringify(marker.slice(0, 60))}`)
         failures += 1
       }
     }
@@ -60,12 +81,24 @@ export function checkPatches(): number {
     )
     if (matched === 0 && !optional)
       failures += 1
-    console.log(`${matched > 0
-      ? 'OK  '
-      : optional ? 'SKIP' : 'MISS'} ${String(matched).padStart(3)} file(s)  ${names}`)
+    if (matched > 0) {
+      appliedGroups += 1
+      appliedFiles += matched
+    }
+    else if (optional) {
+      skipped.push(...group.patches.map(patch => patch.name))
+    }
+    if (verbose) {
+      const status = matched > 0
+        ? 'OK  '
+        : optional ? 'SKIP' : 'MISS'
+      console.log(`${status} ${String(matched).padStart(3)} file(s)  ${names}`)
+    }
   }
 
-  for (const patch of RESOLVE_PATCHES) console.log(`OK   resolve      ${patch.name}`)
+  if (verbose) {
+    for (const patch of RESOLVE_PATCHES) console.log(`OK   resolve      ${patch.name}`)
+  }
 
   // 顺序检查：宽 filter 排在窄 filter 前面会让后面的补丁永远不生效。
   for (let later = 1; later < LOAD_PATCH_GROUPS.length; later += 1) {
@@ -79,19 +112,30 @@ export function checkPatches(): number {
       if (!group.filter.source.includes(shadow.filter.source))
         continue
       const names = (g: typeof group) => g.patches.map(patch => patch.name).join(', ')
-      console.log(`SHADOW ${names(group)} 被 ${names(shadow)} 遮蔽`)
+      if (verbose)
+        fail(`SHADOW ${names(group)} 被 ${names(shadow)} 遮蔽`)
       failures += 1
     }
   }
 
-  console.log(failures === 0
-    ? '补丁自检通过'
-    : `补丁自检失败：${failures} 项`)
-  return failures
+  return {
+    applied: appliedGroups,
+    files: appliedFiles,
+    skipped,
+    resolved: RESOLVE_PATCHES.length,
+    failures,
+  }
 }
 
 if (import.meta.main) {
-  process.exit(checkPatches() === 0
+  const report = checkPatches(true)
+  if (report.failures === 0) {
+    ok(`Patch verify: all ${count(report.applied + report.resolved)} checks passed`)
+  }
+  else {
+    warn(`补丁自检失败：${report.failures} 项`)
+  }
+  process.exit(report.failures === 0
     ? 0
     : 1)
 }

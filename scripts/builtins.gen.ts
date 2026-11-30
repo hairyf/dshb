@@ -4,9 +4,10 @@ import type { PatchOptions } from '@deepseek-ai/cordis-plugin-include'
 // 使编译后的单文件 exe 能从自身模块图加载插件，而不是从磁盘 node_modules 解析。
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { loadProfile, readProfilePatches } from '@deepseek-ai/dsh-app-boot'
 import { PROFILE_TEMPLATES } from '@deepseek-ai/dsh-official-bundles'
+import { count, ok, step, warn } from './report.ts'
 
 const root = join(import.meta.dir, '..')
 export const INSTALL_ANCHOR = join(root, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
@@ -190,8 +191,11 @@ for (const spec of [...typertSpecs].sort()) {
   }
 }
 resolvable.sort()
-if (missing.length > 0)
-  console.warn(`[gen-builtins] 跳过 ${missing.length} 个无法解析的插件:\n  ${missing.join('\n  ')}`)
+if (missing.length > 0) {
+  warn(`Skipped ${count(missing.length)} unresolved plugin${missing.length === 1
+    ? ''
+    : 's'}: ${missing.join(', ')}`)
+}
 
 // 延迟加载的可选依赖：上游用 createRequire(import.meta.url)(裸包名) 加载它们，
 // 编译产物里解析不到，必须一并打进 exe 并在启动时预求值（见 preload/patches/lazy-require.ts）。
@@ -229,4 +233,5 @@ const lines = [
   '',
 ]
 writeFileSync(GENERATED, lines.join('\n'), 'utf8')
-console.log(`[gen-builtins] 写入 ${resolvable.length} 个内置插件 + ${lazyResolvable.length} 个延迟依赖 -> ${GENERATED}`)
+step('Builtin Registry', 'registry')
+ok(`Wrote ${count(resolvable.length)} builtin plugins & ${count(lazyResolvable.length)} lazy deps -> ${relative(root, GENERATED)}`)

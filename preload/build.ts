@@ -31,12 +31,14 @@ export const dshBuildPlugin: BunPlugin = {
       build.onLoad({ filter: group.filter }, (args) => {
         const code = readFileSync(args.path, 'utf8')
         const { code: patched, applied } = applyPatchGroup(group, code, args.path)
-        for (const name of applied) {
-          if (reported.has(name))
-            continue
-          reported.add(name)
-          // 构建日志走 stderr，避免污染命令行的 stdout 管道。
-          console.error(`  patch: ${name}`)
+        // 补丁明细只在调试时打印；正常构建由 scripts/build.ts 汇总成一行。
+        if (process.env.DSH_BUN_DEBUG === '1') {
+          for (const name of applied) {
+            if (reported.has(name))
+              continue
+            reported.add(name)
+            console.error(`  patch: ${name}`)
+          }
         }
         return { contents: patched, loader: 'js' }
       })
