@@ -13,8 +13,8 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
-import { count, mb, ok, step } from './report.ts'
 import { currentTarget } from './platforms.ts'
+import { count, mb, ok, step } from './report.ts'
 
 const ROOT = join(import.meta.dir, '..')
 const DIST = join(ROOT, 'dist')
@@ -25,7 +25,9 @@ function directorySize(dir: string): number {
   let total = 0
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)
-    total += entry.isDirectory() ? directorySize(path) : statSync(path).size
+    total += entry.isDirectory()
+      ? directorySize(path)
+      : statSync(path).size
   }
   return total
 }
