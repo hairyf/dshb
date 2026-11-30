@@ -222,20 +222,33 @@ if (!isSourceMode) {
   // 注册表用动态 import：源码模式不会加载这 250 多个模块。
   const { BUILTIN_PLUGINS, LAZY_MODULES } = await import('./generated/builtin-plugins.ts')
 
-  // 延迟加载的可选依赖（node-pty / sharp / koffi / @xterm/*）：
-  // 它们在 exe 里已被打包，但调用方用的是 createRequire 的裸包名 require，
-  // 编译产物解析不到。这里预先求值成模块表，供 lazy-require 补丁兜底。
-  const lazyModules: Record<string, unknown> = {}
+  // 可选依赖（node-pty / sharp / koffi / @xterm/*）在 exe 里已打包，但调用方用的是
+  // createRequire 的裸包名 require，编译产物解析不到，所以由 lazy-require 补丁查这张表兜底。
+  //
+  // 表本身是惰性的：这些模块加起来几十 MB（node-pty 26MB、libvips 18MB），
+  // 启动时全加载会让每次 CLI 调用多花几百毫秒，而绝大多数命令根本用不到它们。
+  // 这里用 getter 表，第一次真正 require 时才求值。
+  const lazyModules: Record<string, unknown> = Object.create(null) as Record<string, unknown>
   for (const [specifier, load] of Object.entries(LAZY_MODULES)) {
-    try {
-      // 这些依赖都是 CJS；require() 拿到的是 module.exports，动态 import 拿到的是命名空间。
-      const loaded = await load() as { default?: unknown }
-      lazyModules[specifier] = loaded.default ?? loaded
-    }
-    catch (error) {
-      if (debug)
-        console.error('[dsh-bun] lazy module failed', specifier, String(error))
-    }
+    let resolved = false
+    let value: unknown
+    Object.defineProperty(lazyModules, specifier, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (!resolved) {
+          resolved = true
+          try {
+            value = load()
+          }
+          catch (error) {
+            if (debug)
+              console.error('[dsh-bun] lazy module failed', specifier, String(error))
+          }
+        }
+        return value
+      },
+    })
   }
   globalThis.__DSH_LAZY_MODULES__ = lazyModules
 

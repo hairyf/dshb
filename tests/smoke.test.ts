@@ -205,9 +205,10 @@ describe('generated registry', () => {
   test('延迟依赖表覆盖上游用裸包名 require 的可选依赖', async () => {
     const file = join(import.meta.dir, '..', 'preload', 'generated', 'builtin-plugins.ts')
     const module = await import(file)
-    const lazy = module.LAZY_MODULES as Record<string, () => Promise<unknown>>
+    const lazy = module.LAZY_MODULES as Record<string, () => unknown>
     expect(Object.keys(lazy)).toContain('node-pty')
     expect(Object.keys(lazy)).toContain('koffi')
+    // 调用方是同步的 createRequire，加载函数必须同步返回模块本身而不是 Promise。
     for (const factory of Object.values(lazy)) expect(typeof factory).toBe('function')
   })
 })

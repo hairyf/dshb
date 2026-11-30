@@ -298,11 +298,12 @@ export const BUILTIN_PLUGINS: Record<string, () => Promise<unknown>> = {
   "dsh-neartoken": () => import("dsh-neartoken"),
 };
 
-// 上游用 createRequire 裸包名加载的可选依赖；启动时预求值供 lazy-require 补丁兜底。
-export const LAZY_MODULES: Record<string, () => Promise<unknown>> = {
-  "node-pty": () => import("node-pty"),
-  "sharp": () => import("sharp"),
-  "koffi": () => import("koffi"),
-  "@xterm/headless": () => import("@xterm/headless"),
-  "@xterm/addon-serialize": () => import("@xterm/addon-serialize"),
+// 上游用 createRequire 裸包名加载的可选依赖；由 lazy-require 补丁按需求值兜底。
+// 用同步 require 而不是动态 import：调用方是同步的 createRequire，拿不到 Promise。
+export const LAZY_MODULES: Record<string, () => unknown> = {
+  "node-pty": () => require("node-pty"),
+  "sharp": () => require("sharp"),
+  "koffi": () => require("koffi"),
+  "@xterm/headless": () => require("@xterm/headless"),
+  "@xterm/addon-serialize": () => require("@xterm/addon-serialize"),
 };

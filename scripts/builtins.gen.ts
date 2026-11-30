@@ -184,9 +184,10 @@ const lines = [
   ...resolvable.map(spec => `  ${JSON.stringify(spec)}: () => import(${JSON.stringify(spec)}),`),
   '};',
   '',
-  '// 上游用 createRequire 裸包名加载的可选依赖；启动时预求值供 lazy-require 补丁兜底。',
-  'export const LAZY_MODULES: Record<string, () => Promise<unknown>> = {',
-  ...lazyResolvable.map(spec => `  ${JSON.stringify(spec)}: () => import(${JSON.stringify(spec)}),`),
+  '// 上游用 createRequire 裸包名加载的可选依赖；由 lazy-require 补丁按需求值兜底。',
+  '// 用同步 require 而不是动态 import：调用方是同步的 createRequire，拿不到 Promise。',
+  'export const LAZY_MODULES: Record<string, () => unknown> = {',
+  ...lazyResolvable.map(spec => `  ${JSON.stringify(spec)}: () => require(${JSON.stringify(spec)}),`),
   '};',
   '',
 ]
