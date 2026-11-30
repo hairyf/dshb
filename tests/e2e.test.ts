@@ -5,7 +5,8 @@
 //
 // 需要先 bun run build 产出平台包。没有产物时**默认失败**——静默跳过等于
 // 让 CI 空跑一遍还以为测过了。确实只想跑单元测试时设 DSHB_SKIP_E2E=1。
-import { existsSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { describe, expect, test } from 'bun:test'
@@ -20,13 +21,48 @@ const PACKAGED = existsSync(join(ROOT, 'packages', SLUG, 'dist', BINARY))
 const SKIP = process.env.DSHB_SKIP_E2E === '1'
 
 /**
- * 跑测试用的 launcher。
+ * 准备一份可执行的安装布局，返回 launcher 路径与 DSH_HOME。
  *
- * 默认用仓库里的 bin/dshb.mjs。本地在受限完整性下跑时，packages/ 里的 exe
- * 继承了 Low 标签、写不了 DSH_HOME，可以用 DSHB_E2E_LAUNCHER 指向一份
- * 复制到普通目录的布局（<dir>/bin/dshb.mjs + <dir>/node_modules/@dshb/<slug>）。
+ * 正常情况下直接用仓库里的 bin/dshb.mjs。但在 Windows 的受限沙箱里跑测试时，
+ * 工作区目录带 Low 完整性标签，构建出的 exe 会继承它——这样的进程连自己的
+ * 临时目录都建不了（EPERM），Web 根本起不来。这不是产物缺陷：npm tarball
+ * 解压出来的 exe 没有这个标签（已验证），纯粹是本地沙箱环境的产物。
+ *
+ * 所以这里检测到标签就复制一份到系统临时目录（那里没有标签）再测，
+ * 复制的内容与发布包完全一致。CI 上检测不到标签，走直连路径。
  */
-const LAUNCHER_UNDER_TEST = process.env.DSHB_E2E_LAUNCHER ?? LAUNCHER
+function prepareLayout(): { launcher: string, home?: string } {
+  const override = process.env.DSHB_E2E_LAUNCHER
+  if (override !== undefined)
+    return { launcher: override, home: process.env.DSHB_E2E_HOME }
+
+  if (process.platform !== 'win32')
+    return { launcher: LAUNCHER, home: process.env.DSHB_E2E_HOME }
+
+  // icacls 会打印 "Mandatory Label\Low Mandatory Level"；没有标签时该行不存在。
+  const acl = Bun.spawnSync([
+    'icacls',
+    join(ROOT, 'packages', SLUG, 'dist', BINARY),
+  ], {
+    stdout: 'pipe',
+    stderr: 'ignore',
+  }).stdout.toString()
+  if (!acl.includes('Mandatory Label'))
+    return { launcher: LAUNCHER, home: process.env.DSHB_E2E_HOME }
+
+  const staging = join(tmpdir(), `dshb-e2e-${process.pid}`)
+  rmSync(staging, { recursive: true, force: true })
+  mkdirSync(join(staging, 'node_modules', '@dshb'), { recursive: true })
+  cpSync(join(ROOT, 'bin'), join(staging, 'bin'), { recursive: true })
+  cpSync(join(ROOT, 'packages', SLUG), join(staging, 'node_modules', '@dshb', SLUG), { recursive: true })
+  return {
+    launcher: join(staging, 'bin', 'dshb.mjs'),
+    home: join(staging, 'home'),
+  }
+}
+
+const LAYOUT = prepareLayout()
+const LAUNCHER_UNDER_TEST = LAYOUT.launcher
 
 if (!PACKAGED && !SKIP) {
   throw new Error(
@@ -40,13 +76,8 @@ if (!PACKAGED && !SKIP) {
 const PORT = process.env.DSHB_E2E_PORT ?? '3079'
 const START_TIMEOUT_MS = 90_000
 
-/**
- * 子进程的 DSH_HOME。
- *
- * 默认让 dsh 用它自己的默认位置；只有设了 DSHB_E2E_HOME 才覆盖。
- * 本地在受限完整性下跑测试时，需要指向一个子进程真能写的目录。
- */
-const E2E_HOME = process.env.DSHB_E2E_HOME
+/** 子进程的 DSH_HOME；未指定时让 dsh 用它自己的默认位置。 */
+const E2E_HOME = LAYOUT.home
 
 /** 跑 launcher 并收集输出。 */
 function runLauncher(args: string[]): { code: number, stdout: string, stderr: string } {
