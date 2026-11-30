@@ -31,7 +31,7 @@ function platformManifest(slug: string, os: string, cpu: string, version: string
     license: 'MIT',
     repository: {
       type: 'git',
-      url: 'git+https://github.com/hairyf/dsh-bun.git',
+      url: 'git+https://github.com/hairyf/dshb.git',
     },
     os: [os],
     cpu: [cpu],

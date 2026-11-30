@@ -269,5 +269,5 @@ MIT License © 2026-PRESENT [Hairyf](https://github.com/hairyf)
 [npm-downloads-href]: https://npmjs.com/package/@dshb/dsh
 [license-src]: https://img.shields.io/npm/l/@dshb/dsh?style=flat&colorA=080f12&colorB=1fa669
 [license-href]: https://npmjs.com/package/@dshb/dsh
-[ci-src]: https://github.com/hairyf/dsh-bun/actions/workflows/ci.yml/badge.svg
-[ci-href]: https://github.com/hairyf/dsh-bun/actions/workflows/ci.yml
+[ci-src]: https://github.com/hairyf/dshb/actions/workflows/ci.yml/badge.svg
+[ci-href]: https://github.com/hairyf/dshb/actions/workflows/ci.yml

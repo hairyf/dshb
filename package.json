@@ -6,7 +6,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/hairyf/dsh-bun.git"
+    "url": "git+https://github.com/hairyf/dshb.git"
   },
   "bin": {
     "dshb": "bin/dshb.mjs",
