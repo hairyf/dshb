@@ -1,7 +1,7 @@
 {
   "name": "@dshb/dsh",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Run DeepSeek Harness on Bun, and package it into a single executable",
   "license": "MIT",
   "repository": {
