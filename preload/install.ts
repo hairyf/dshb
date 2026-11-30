@@ -11,6 +11,10 @@ import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, delimiter as pathDelimiter } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { BUILTIN_PLUGINS as registryBuiltins, LAZY_MODULES as registryLazy } from './generated/builtin-plugins.ts'
+
+/** 静态引入的注册表；见下方使用处的说明。 */
+const registry = { BUILTIN_PLUGINS: registryBuiltins, LAZY_MODULES: registryLazy }
 
 declare global {
 
@@ -219,8 +223,9 @@ if (!isSourceMode) {
   if (!pathEntries.includes(exeDir))
     process.env.PATH = [exeDir, ...pathEntries].join(pathDelimiter)
 
-  // 注册表用动态 import：源码模式不会加载这 250 多个模块。
-  const { BUILTIN_PLUGINS, LAZY_MODULES } = await import('./generated/builtin-plugins.ts')
+  // 注册表在文件顶部静态引入：它只是一张 `() => import(...)` 的惰性表，
+  // 本身不加载任何插件，静态引入不会拖慢启动。
+  const { BUILTIN_PLUGINS, LAZY_MODULES } = registry
 
   // 可选依赖（node-pty / sharp / koffi / @xterm/*）在 exe 里已打包，但调用方用的是
   // createRequire 的裸包名 require，编译产物解析不到，所以由 lazy-require 补丁查这张表兜底。

@@ -128,7 +128,7 @@ describe('patch table', () => {
 })
 
 describe('asset pruning', () => {
-  test('保留运行期资源，丢弃源码与文档', () => {
+  test('保留运行期资源，丢弃源码', () => {
     expect(keep(['package.json'], false)).toBe(true)
     expect(keep(['cordis.patch.yml'], false)).toBe(true)
     expect(keep(['lib', 'client.js'], false)).toBe(true)
@@ -138,16 +138,22 @@ describe('asset pruning', () => {
     expect(keep(['src', 'index.ts'], false)).toBe(false)
     expect(keep(['lib', 'index.js'], false)).toBe(false)
     expect(keep(['lib', 'index.js.map'], false)).toBe(false)
-    expect(keep(['README.md'], false)).toBe(false)
     expect(keep(['README.i18n.yaml'], false)).toBe(false)
     expect(keep(['LICENSE'], false)).toBe(false)
+  })
+
+  test('Markdown 保留：技能与预设按路径读取 SKILL.md', () => {
+    expect(keep(['assets', 'office', 'SKILL.md'], false)).toBe(true)
+    expect(keep(['skills', 'dsh-doc', 'SKILL.md'], false)).toBe(true)
+    expect(keep(['README.md'], false)).toBe(true)
+    // 整包复制同样保留 Markdown
+    expect(keep(['assets', 'office', 'SKILL.md'], true)).toBe(true)
   })
 
   test('整包复制的包不受扩展名限制', () => {
     expect(keep(['bin', 'dsoffice.exe'], true)).toBe(true)
     expect(keep(['program', 'libfoo.dll'], true)).toBe(true)
-    // 文档仍然排除
-    expect(keep(['README.md'], true)).toBe(false)
+    expect(keep(['README.md'], true)).toBe(true)
   })
 
   test('只保留当前平台的引擎包', () => {

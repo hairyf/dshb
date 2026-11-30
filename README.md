@@ -42,9 +42,12 @@ bun run build
 可执行文件用 `process.execPath` 定位同目录的 `node_modules`，整个 `dist` 可以整体移动。
 
 资源目录里 193 MB 是 LibreOffice 引擎（`bin/dsoffice.exe` 一个文件就 177 MB），
-其余 33 MB 才是宿主真正要读的东西。构建时按规则裁剪：源码、测试、TypeScript 声明、
-sourcemap、文档、C++ 源文件都不进分发；只剩 `package.json` 的包整包剔除。
+其余 41 MB 才是宿主真正要读的东西。构建时按规则裁剪：源码、测试、TypeScript 声明、
+sourcemap、C++ 源文件都不进分发；只剩 `package.json` 的包整包剔除。
 每次生成前会先清空目标目录，避免上一轮的残留文件继续分发。
+
+**Markdown 一律保留**：技能和预设按路径读取 `SKILL.md`（`dsh-skill-filesystem`
+会扫描 `assets/*/SKILL.md` 和 `skills/*/SKILL.md`），删掉会让这些能力在运行期读不到文件。
 
 ### 关于资产嵌入
 
@@ -158,7 +161,10 @@ bun run release        # bumpp：升版本、打 tag、推送
 不是 import 语句数量（296 个 import 指向小模块只要 30 ms）。
 
 Bun 的 `--bytecode` 能缓解这类解析开销（30 MB JS 从 814 ms 降到 560 ms），
-但它**不支持顶层 await**，而我们的 preload 大量使用，因此无法启用。
+但它**不支持顶层 await**。我们把 preload 里的顶层 await 都改成了同步
+`require` / 静态 import，仍然无法启用 —— 剩下的顶层 await 在
+`@deepseek-ai/dsh/lib/bin.js` 上游包里（`if (entry === import.meta.url) await runCli();`），
+不在我们能改的范围。
 
 官方走普通 `node bin.js`，Node 直接 mmap 磁盘上的 `.js`，没有这一步。
 服务侧的启动、内存、吞吐则都是 dshb 更好。

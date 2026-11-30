@@ -296,7 +296,6 @@ export const BUILTIN_PLUGINS: Record<string, () => Promise<unknown>> = {
   "@deepseek-ai/dsh-working-directory": () => import("@deepseek-ai/dsh-working-directory"),
   "@deepseek-ai/dsh-workspace": () => import("@deepseek-ai/dsh-workspace"),
   "@deepseek-ai/dsh-workspace-changes": () => import("@deepseek-ai/dsh-workspace-changes"),
-  "dsh-neartoken": () => import("dsh-neartoken"),
 };
 
 // 上游用 createRequire 裸包名加载的可选依赖；由 lazy-require 补丁按需求值兜底。

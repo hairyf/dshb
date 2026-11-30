@@ -9,8 +9,8 @@
 // 其他类不碰，避免给上游没在用的对象伪造语义。
 // 只在方法确实缺失时才补，Bun 以后实现了真正的 close()，这段会自动退化成空操作。
 //
-// 关于顶层 await：import("undici") 在 Bun 下命中内置模块，实测首次 import 约 0.01ms（远小于一次
-// 文件 stat），所以保留顶层 await 换取「补丁一定早于任何消费者生效」的确定性，不必改成惰性加载。
+// 用同步 require 而不是 await import：require 命中内置 undici 只要 0.1 ms，
+// 且与 import 解析到同一个模块实例，补丁在模块求值阶段就生效，不必等到微任务。
 
 /** dsh-http-proxy 会实例化/调用的 Dispatcher 类名；名字不存在时静默跳过。 */
 const DISPATCHER_EXPORTS = [
@@ -48,7 +48,8 @@ function patchDispatcherPrototype(Ctor: unknown): void {
 }
 
 try {
-  const undici: any = await import('undici')
+  // eslint-disable-next-line ts/no-require-imports -- 需要同步求值，见文件头说明
+  const undici: any = require('undici')
   // CJS 互操作时类可能挂在 default 上，两个命名空间都试一遍。
   for (const namespace of [undici, undici?.default]) {
     for (const name of DISPATCHER_EXPORTS) patchDispatcherPrototype(namespace?.[name])

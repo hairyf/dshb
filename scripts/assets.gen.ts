@@ -35,6 +35,8 @@ const KEPT_EXTENSIONS = new Set([
   '.woff',
   '.woff2',
   '.wasm',
+  // 技能与预设按路径读取 Markdown（SKILL.md、preset 说明），必须随包分发。
+  '.md',
 ])
 
 /** 纯文档文件：运行期不会读，留着只会让包看起来「有内容」。 */
@@ -120,9 +122,11 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
   // 整包复制优先：闭包里的包要能被真实 import。
   if (fullCopy) {
     const name = parts[parts.length - 1] ?? ''
-    if (/\.(?:map|d\.ts|md|markdown|tsbuildinfo)$/i.test(name))
+    if (/\.(?:map|d\.ts|tsbuildinfo)$/i.test(name))
       return false
-    if (DOC_FILE.test(name))
+    // 注意：这里不排除 .md —— 上游的 preset / skill 会按路径引用 Markdown
+    // （例如 AGENTS.md、SKILL.md），删掉会让这些能力在运行期读不到文件。
+    if (DOC_FILE.test(name) && !/\.md$/i.test(name))
       return false
     // koffi 的入口就在 src/koffi/ 下，那个目录必须留；
     // 其余 src / vendor / sources 只放源码与测试，运行期读不到。
@@ -137,9 +141,10 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
   if (parts.some(part => SKIPPED_DIRS.has(part)))
     return false
   const name = parts[parts.length - 1] ?? ''
-  if (/\.(?:map|d\.ts|md|markdown|tsbuildinfo)$/i.test(name))
+  if (/\.(?:map|d\.ts|tsbuildinfo)$/i.test(name))
     return false
-  if (DOC_FILE.test(name))
+  // 只剔除纯文档；SKILL.md 这类被运行期读取的 Markdown 保留。
+  if (DOC_FILE.test(name) && !/\.md$/i.test(name))
     return false
   if (keepLibJs && parts[0] === 'lib' && name.endsWith('.js'))
     return true
