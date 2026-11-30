@@ -59,7 +59,8 @@ const SKIPPED_DIRS = new Set([
  * 上游按 `prebuilds/${process.platform}-${process.arch}/` 只加载本机那一份，
  * 其余平台的原生二进制是纯多余副本（libreoffice-kit 的 frame-forwarding 就带了 4 份）。
  */
-const FOREIGN_PREBUILD = /^prebuilds[\\/]([^\\/]+)/
+/** 平台目录名，例如 win32-x64 / darwin-arm64。 */
+const PLATFORM_DIR = /^(?:win32|darwin|linux)-(?:x64|arm64|ia32|arm)$/
 
 /** 运行期会被读取的文件类型（整包复制的包不受此限制）。 */
 const KEPT_EXTENSIONS = new Set([
@@ -295,7 +296,19 @@ const SOURCE_DIRS = new Set([
  * 键是包名，值是要跳过的包内相对路径前缀。
  */
 const UNUSED_SUBPATHS: Readonly<Record<string, readonly string[]>> = {
-  zod: [
+  // node-pty 的 third_party/ 是 conpty 的 C++ 源码与各版本预编译产物（2.3 MB），
+  // build/ 是 node-gyp 的中间产物（1.1 MB）。两者都只在**构建期**用得到：
+  // 运行期 lib/utils.js 回退链是 build/Release → build/Debug → prebuilds/<platform>，
+  // 而 preload/patches/node-pty.ts 已经把这条链改成直接用 prebuilds/<platform>，
+  // 所以前两级永远不会被访问。
+  'node-pty': [
+    'third_party/',
+    'build/',
+    'src/',
+    'scripts/',
+    'binding.gyp',
+  ],
+  'zod': [
     'v3/', // 宿主只用裸 "zod"（v4），v3 是给旧代码的兼容入口
     'mini/',
     'v4-mini/',
@@ -305,7 +318,7 @@ const UNUSED_SUBPATHS: Readonly<Record<string, readonly string[]>> = {
     'compile.cjs',
     'compile.d.cts',
   ],
-  undici: [
+  'undici': [
     'docs/',
     'types/',
     'scripts/',
@@ -435,11 +448,18 @@ export function subprocessClosure(rootDir: string): Set<string> {
  */
 export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = false): boolean {
   // 只保留本平台的预编译产物，其它平台的目录整目录跳过。
-  const prebuild = parts.findIndex(part => FOREIGN_PREBUILD.test(part))
+  //
+  // parts 已经按分隔符拆开，所以这里要找的是「prebuilds 之后的那一段」，
+  // 例如 ["prebuilds", "darwin-arm64", "pty.node"] 里的 "darwin-arm64"。
+  // 早先直接拿正则去匹配单个 path 段，而正则要求以 "prebuilds/" 开头，
+  // 于是永远匹配不上，六个平台的产物全被打进了发布包。
+  const prebuild = parts.indexOf('prebuilds')
   if (prebuild !== -1) {
-    const platform = FOREIGN_PREBUILD.exec(parts[prebuild] ?? '')?.[1]
-    if (platform !== undefined && platform !== `${process.platform}-${process.arch}`)
+    const platform = parts[prebuild + 1]
+    if (platform !== undefined && PLATFORM_DIR.test(platform)
+      && platform !== `${process.platform}-${process.arch}`) {
       return false
+    }
   }
   // 整包复制优先：闭包里的包要能被真实 import。
   if (fullCopy) {
