@@ -35,12 +35,21 @@ bun run build
 
 | 路径 | 内容 | 体积 |
 | --- | --- | ---: |
-| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 | 158 MB |
-| `dist/node_modules/**` | 只能按真实路径读取的资源：`package.json`、`cordis.patch.yml`、`lib/client*.js`、前端静态文件、locale、preset、图标、LibreOffice 引擎 | 193 MB |
+| `dist/dsh.exe`（POSIX 上是 `dist/dsh`） | 宿主程序：CLI 与全部插件模块都打进可执行文件 | 164 MB |
+| `dist/node_modules/**` | 只能按真实路径读取的资源：`package.json`、`cordis.patch.yml`、`lib/client*.js`、前端静态文件、locale、preset、图标、LibreOffice 引擎 | 196 MB |
 | `dist/*.dll` | 原生扩展的伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
-合计 369 MB。可执行文件里 110 MB 是 Bun 运行时本身（一个只 `console.log(1)` 的编译产物也是 110 MB），
-剩下 48 MB 才是打进 exe 的宿主 JS。
+合计 379 MB。可执行文件里 110 MB 是 Bun 运行时本身（一个只 `console.log(1)` 的编译产物也是 110 MB），
+剩下 54 MB 才是打进 exe 的宿主 JS。
+
+### 内置插件注册表按平台生成
+
+`preload/generated/builtin-plugins.ts` 由 `scripts/builtins.gen.ts` 扫描官方 profile 模板、
+全部 bundle 补丁与 preset 生成。它包含**平台专属条目**——例如 `dsh-cua-windows` 的清单声明了
+`os: ["win32", "linux"]`，只在对应平台安装。
+
+提交进仓库的那份是在某一个平台上生成的，别的平台 typecheck 会报「找不到模块」。
+所以 CI 在每个平台先跑一次 `bun run build:registry` 再 typecheck。
 
 ### 压缩只压空白与语法，绝不改标识符
 
