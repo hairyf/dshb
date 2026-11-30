@@ -76,12 +76,12 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 392 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 420 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
-| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 嵌入资源） | 171 MB |
-| `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、HTTP 前端资源、子进程闭包、原生模块） | 203 MB |
+| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 嵌入资源） | 129 MB |
+| `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、bundle 及其插件、子进程闭包、原生模块） | 273 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 > 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
@@ -111,11 +111,11 @@ dist\dsh.exe web --port 3080
 
 | 指标 | dshb | 官方 Node |
 | --- | --- | --- |
-| 冷启动 `--version` | 225 ms | **101 ms** |
+| 冷启动 `--version` | 276 ms | **101 ms** |
 | 启动到首个 HTTP 200 | **1040 ms** | 2050 ms |
 | 空闲常驻内存 | **226 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1702 req/s** | 1434 req/s |
-| 分发体积 | **392 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 分发体积 | **420 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
 ### 冷启动耗时拆解
 
@@ -164,7 +164,14 @@ dsh 的子进程（PTC worker、沙箱 runner、子进程 runner）靠 `BUN_BE_B
 2. **子进程脚本**：需真实文件路径供运行时加载；
 3. **LibreOffice 引擎**：177 MB 独立二进制文件，无法嵌入；
 4. **原生模块包**（`node-pty`）：`conpty.node` / `pty.node` 是真实 DLL，无法嵌入。
-* **安装锚点包**（`ANCHOR_PACKAGES`）：`dsh` 与两个 bundle（`dsh-base`、`dsh-web-app`）必须**同桌吃饭**——都在 `vendor/` 里且 `lib` 完整。上游 `dsh-app-boot` 用 `createRequire(安装锚点).resolve.paths()` 按包名找 bundle，找不到就把整个 profile 静默跳过（服务能起，但 Web UI 与核心插件全没）。`scripts/checks.ts` 会在构建期校验这三个包的入口，缺失直接中断构建。
+* **安装锚点包**（`ANCHOR_PACKAGES`，287 个）：profile 组装时，`dsh-app-boot` 会**按包名**解析每个 bundle 以及 bundle patch 里 insert 的每个插件。所以这一整套必须**同桌吃饭**——都在 `vendor/` 里且 `lib` 完整：
+  * `dsh` 自身（安装锚点的起点）
+  * 所有带 `cordis.patch.yml` 的 bundle（27 个）
+  * 这些 patch 里 `name:` 引用的插件（260 个）
+
+  少一个就会落到环境里别处的旧副本，触发 `Plugin @deepseek-ai/dsh-session@0.2.2-rc.1 is incompatible with dsh 0.2.3-alpha.3`，插件被禁用、依赖它的服务全拿不到，最终 `agent-loop (required)` 缺 `agents`/`sessions` 而启动失败。
+
+  两份名单都从文件**推导**（`bundlePackages()` / `bundlePluginPackages()`），上游新增 bundle 不会被漏掉。
 
 
 
@@ -235,7 +242,7 @@ bumpp.config.ts             版本发布配置
 
 ## 已知限制
 
-* **冷启动慢于 Node**：同机实测 272 ms vs 101 ms（源于单文件加载解析约 19 MB JS 的开销，服务启动后性能反超）。
+* **冷启动慢于 Node**：同机实测 276 ms vs 101 ms（源于单文件加载解析约 19 MB JS 的开销，服务启动后性能反超）。
 * **不能用 AOT**：`--aot` 会移除 Bun 命令行，导致 `BUN_BE_BUN` 失效、全部子进程工具不可用，详见[为什么不用 AOT](#为什么不用-aot)。
 * **不支持 HMR**：JSC 无可替换的 ESM 模块缓存，插件降级为仅加载不监听。
 * **平台与组件差异**：
