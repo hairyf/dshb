@@ -63,13 +63,15 @@ jobs:
       - name: Build binary
         run: bun run build
 
+      # 构建产物落在 packages/<slug>/dist/，仓库根不再有 dist/。
       - name: Smoke the packaged binary
         shell: bash
         run: |
           set -euo pipefail
-          BIN=dist/dsh
-          if [ -f dist/dsh.exe ]; then BIN=dist/dsh.exe; fi
-          test -x "$BIN" || test -f "$BIN"
+          BIN=$(ls packages/*/dist/dsh packages/*/dist/dsh.exe 2>/dev/null | head -1)
+          test -n "$BIN"
+          test -f "$BIN"
+          echo "binary: $BIN"
           "$BIN" --version
           "$BIN" --help
 
@@ -77,8 +79,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BIN=dist/dsh
-          if [ -f dist/dsh.exe ]; then BIN=dist/dsh.exe; fi
+          BIN=$(ls packages/*/dist/dsh packages/*/dist/dsh.exe 2>/dev/null | head -1)
+          test -n "$BIN"
           "$BIN" web --port 3085 --no-open > server.log 2>&1 &
           SERVER_PID=$!
           for _ in $(seq 1 90); do
