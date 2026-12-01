@@ -150,6 +150,10 @@ describe('asset pruning', () => {
     expect(keep(['lib', 'index.js'], true)).toBe(true)
     expect(keep(['README.md'], true)).toBe(true)
     expect(keep(['docs', 'guide', 'x.md'], true)).toBe(true)
+    // 嵌套 node_modules 两边都不留：npm/bun 打包会丢掉它，留着只会让
+    // dist 与 tarball 不一致（本地跑通、发布缺件）。
+    expect(keep(['node_modules', 'ajv', 'lib', 'index.js'], true)).toBe(false)
+    expect(keep(['lib', 'index.js'], true)).toBe(true)
   })
 
   test('保留运行期资源，丢弃源码', () => {

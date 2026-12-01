@@ -337,6 +337,14 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
       return false
     }
   }
+  // 嵌套的 node_modules 一律不复制。
+  //
+  // npm/bun 打包会无条件丢弃任何名为 node_modules 的目录，所以留在 dist 里只会
+  // 造成「本地跑通、发布缺件」：实测 dsh-app-boot 带了 0.37 MB 的 ajv，而它的
+  // 代码早已 bundle 进 exe（exe 里有 175 处 ajv 标记）。与其让 dist 与 tarball
+  // 不一致，不如两边都没有。
+  if (parts.includes('node_modules'))
+    return false
   // 文档目录整棵保留。
   //
   // 官方 npm 布局规定文档在 <DSH_INSTALL_DIR>/docs/...，而 DSH_INSTALL_DIR 就是
