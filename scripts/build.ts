@@ -300,8 +300,21 @@ function verifyPublishManifest(dist: string): void {
   }
   walk(dist)
 
-  const dropped = [...actual].filter(path => !listed.has(path))
-  const extra = [...listed].filter(path => !actual.has(path))
+  // 按小写比对：macOS 的文件系统大小写不敏感，pack 的输出与 readdir 拿到的
+  // 路径大小写可能不同（undici 的 EventSource 目录就踩到过），那属于同一条路径。
+  const fold = (paths: Iterable<string>): Map<string, string> => {
+    const map = new Map<string, string>()
+    for (const path of paths) map.set(path.toLowerCase(), path)
+    return map
+  }
+  const listedByFold = fold(listed)
+  const actualByFold = fold(actual)
+  const dropped = [
+    ...actualByFold.keys(),
+  ].filter(key => !listedByFold.has(key)).map(key => actualByFold.get(key) ?? key)
+  const extra = [
+    ...listedByFold.keys(),
+  ].filter(key => !actualByFold.has(key)).map(key => listedByFold.get(key) ?? key)
   if (dropped.length > 0 || extra.length > 0) {
     const detail = [
       dropped.length > 0
