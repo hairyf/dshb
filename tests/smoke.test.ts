@@ -147,6 +147,9 @@ describe('asset pruning', () => {
       expect(keep(['lib', `index.js${suffix}`])).toBe(false)
     }
     expect(keep(['lib', 'index.js'])).toBe(true)
+    // 源码同样保留：运行期用不到，但 AI 读源码要靠它。
+    expect(keep(['src', 'index.ts'])).toBe(true)
+    expect(keep(['src', 'lib', 'foo.cpp'])).toBe(true)
     expect(keep(['README.md'])).toBe(true)
     expect(keep(['docs', 'guide', 'x.md'])).toBe(true)
     // 嵌套 node_modules 两边都不留：npm/bun 打包会丢掉它，留着只会让
@@ -158,26 +161,6 @@ describe('asset pruning', () => {
       'index.js',
     ])).toBe(false)
     expect(keep(['lib', 'index.js'])).toBe(true)
-  })
-
-  test('整包复制只剔运行期加载不到的产物', () => {
-    for (const suffix of ARTIFACT_SUFFIXES) {
-      expect(keep(['lib', `index.js${suffix}`])).toBe(false)
-    }
-    // 嵌套 node_modules 两边都不留：npm/bun 打包会丢掉它，留着只会让
-    // dist 与 tarball 不一致（本地跑通、发布缺件）。
-    expect(keep([
-      'node_modules',
-      'ajv',
-      'lib',
-      'index.js',
-    ])).toBe(false)
-    // 源码与测试目录同样不进分发。
-    expect(keep(['src', 'index.ts'])).toBe(false)
-    expect(keep(['tests', 'a.js'])).toBe(false)
-    expect(keep(['vendor', 'x.h'])).toBe(false)
-    // koffi 的入口在 src/koffi/ 下，是唯一例外。
-    expect(keep(['src', 'koffi', 'koffi.cjs'])).toBe(true)
   })
 
   test('其余内容一律保留：文档、README、资源、清单', () => {

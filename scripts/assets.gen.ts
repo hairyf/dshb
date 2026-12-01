@@ -104,17 +104,6 @@ export const ENGINE_PACKAGE = PLATFORM_TARGETS.find(
  * 要么 bundle 被跳过，要么插件解析到旧副本被禁用——服务能起，但 Web UI
  * 与核心插件全没。
  */
-const BUNDLE_DIR = join(import.meta.dir, '..', 'node_modules')
-const BUNDLES = bundlePackages(BUNDLE_DIR)
-export const ANCHOR_PACKAGES: ReadonlySet<string> = new Set([
-  'dsh',
-  ...BUNDLES,
-  ...bundlePluginPackages(BUNDLE_DIR, BUNDLES),
-])
-
-/** 即使只剩清单也必须保留的包：锚点包缺了 lib 就无法被按包名解析。 */
-const ALWAYS_KEPT = new Set(ANCHOR_PACKAGES)
-
 /**
  * 由 exe 内的主模块按裸包名 require、且带原生二进制的包。
  *
@@ -173,24 +162,6 @@ const ROOT = join(import.meta.dir, '..')
 
 /** 嵌入暂存目录名；相对路径与 dist/node_modules 一致，嵌入后落在 <虚拟根>/node_modules。 */
 export const EMBED_STAGE_DIR = join('.temp', 'embed-stage', 'node_modules')
-
-/**
- * 整包复制里仍然要剔除的纯源码文件。
- * 这些包因为含二进制/字体等非 JS 资源必须整包复制，但 TypeScript 源码、
- * C++ 源码、测试用例运行期一律读不到，留着只是让分发目录变大。
- */
-const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|cc|hh|cpp|hpp|cxx|hxx|inc|asm|S|def|pdb|lib)$/i
-
-/** 整包复制里要剔除的源码/测试目录。 */
-const SOURCE_DIRS = new Set([
-  'tests',
-  'test',
-  '__tests__',
-  'src',
-  'vendor',
-  'sources',
-  'CMakeLists.txt',
-])
 
 /**
  * 第三方包里用不到的入口目录：宿主只按裸包名 import 主入口，
@@ -269,36 +240,14 @@ export function keep(parts: readonly string[]): boolean {
   if (parts.includes('node_modules'))
     return false
   const name = parts[parts.length - 1] ?? ''
-  // 只剔运行期绝不可能加载的产物。其余内容一律保留：文档、README、模板、资源
-  // 被漏掉时功能是静默消失的，而它们加起来只有几 MB。
-  if (ARTIFACT_SUFFIXES.some(suffix => name.toLowerCase().endsWith(suffix)))
-    return false
-  // koffi 的入口就在 src/koffi/ 下，那个目录必须留；
-  // 其余 src / tests / sources 只放源码与测试，运行期读不到。
-  if (parts[0] === 'src' && parts[1] === 'koffi'
-    && (name.endsWith('.cjs') || name.endsWith('.js'))) {
-    return true
-  }
-  if (parts.some(part => SOURCE_DIRS.has(part)))
-    return false
-  return !SOURCE_FILE.test(name)
+  // 只剔运行期绝不可能加载的产物。其余一律保留，包括 src/ 与 .ts 源码：
+  // 运行期读不到它们，但 AI 读源码要靠它们，漏掉同样只是静默降级。
+  return !ARTIFACT_SUFFIXES.some(suffix => name.toLowerCase().endsWith(suffix))
 }
 
 /** 非当前平台的引擎包直接跳过。 */
 export function skipPackage(name: string): boolean {
   return name.startsWith('libreoffice-kit-') && name !== ENGINE_PACKAGE
-}
-
-/**
- * 一个包最终是否进分发目录。
- * @param packageName 包名。
- * @param kept 该包保留的文件（相对路径）。
- */
-export function keepPackage(packageName: string, kept: readonly string[]): boolean {
-  if (kept.length === 0)
-    return false
-  // 只剩 package.json 的包对运行期没有意义（宿主 JS 已在 exe 内），整包剔除。
-  return !(kept.length === 1 && kept[0] === 'package.json' && !ALWAYS_KEPT.has(packageName))
 }
 
 /**
@@ -384,7 +333,7 @@ if (import.meta.main) {
     // 作用域包一律整包复制：只剔 .map / .d.ts / .tsbuildinfo / .pdb 这类
     // 运行期绝不可能加载的产物，不再按扩展名白名单挑拣。
     const kept = collect(packageDir)
-    if (!keepPackage(entry.name, kept)) {
+    if (kept.length === 0) {
       skipped += 1
       continue
     }
@@ -478,64 +427,6 @@ function copyPatched(source: string, destination: string): void {
 }
 
 // ── 打包实现 ──────────────────────────────────────────────────
-
-/**
- * bundle 包：带 cordis.patch.yml 的包，profile 按包名解析它们来组装插件树。
- *
- * 判据是文件本身而不是硬编码名单：上游随时会新增 bundle（例如
- * dsh-client-ui-connectors），写死名单会让新 bundle 静默缺失。
- * 缺了 lib 就报 "cannot resolve profile bundle"，profile 被跳过。
- *
- * @param rootDir 项目的 node_modules。
- * @returns bundle 包名（不含作用域前缀）。
- */
-function bundlePackages(rootDir: string): Set<string> {
-  const names = new Set<string>()
-  const scope = join(rootDir, SCOPED_DIR)
-  if (!existsSync(scope))
-    return names
-  for (const entry of readdirSync(scope, { withFileTypes: true })) {
-    if (!entry.isDirectory())
-      continue
-    if (existsSync(join(scope, entry.name, 'cordis.patch.yml')))
-      names.add(entry.name)
-  }
-  return names
-}
-
-/**
- * bundle patch 里 insert 的插件名。
- *
- * profile 组装时按包名逐个解析这些插件（resolveBundleDir → 磁盘查找）。
- * 它们不在 vendor 里就会落到别处的旧副本，触发
- * `Plugin @deepseek-ai/dsh-session@0.2.2-rc.1 is incompatible with dsh 0.2.3-alpha.3`
- * 这类版本错配，插件被禁用、依赖它的服务全部拿不到。
- *
- * @param rootDir 项目的 node_modules。
- * @param bundles bundle 包名。
- * @returns patch 引用的包名（不含作用域前缀）。
- */
-function bundlePluginPackages(rootDir: string, bundles: ReadonlySet<string>): Set<string> {
-  const names = new Set<string>()
-  const scope = join(rootDir, SCOPED_DIR)
-  for (const bundle of bundles) {
-    const patchFile = join(scope, bundle, 'cordis.patch.yml')
-    if (!existsSync(patchFile))
-      continue
-    const text = readFileSync(patchFile, 'utf8')
-    for (const match of text.matchAll(/name:\s*['"]?(@deepseek-ai\/[^\s'"#]+)['"]?/g)) {
-      const spec = match[1]
-      if (spec === undefined)
-        continue
-      // 去掉子路径导出（dsh-plugin-manager/tools -> dsh-plugin-manager）。
-      const parts = spec.split('/')
-      const name = parts[1]
-      if (name !== undefined)
-        names.add(name)
-    }
-  }
-  return names
-}
 
 /**
  * 磁盘保留集 = 固定名单 + 裸包 + 子进态闭包。
