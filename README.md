@@ -111,7 +111,7 @@ dist\dsh.exe web --port 3080
 
 | 指标 | dshb | 官方 Node |
 | --- | --- | --- |
-| 冷启动 `--version` | 241 ms | **101 ms** |
+| 冷启动 `--version` | 234 ms | **101 ms** |
 | 启动到首个 HTTP 200 | **1040 ms** | 2050 ms |
 | 空闲常驻内存 | **226 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1702 req/s** | 1434 req/s |
@@ -240,12 +240,27 @@ bumpp.config.ts             版本发布配置
 
 ### 3. 资源裁剪与资产嵌入
 
-* **运行期按需裁剪**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包（包数 48 → 21，文件数 1436 → 1076）；仅保留运行期读取的 `SKILL.md` 与 `descriptions/*.md`；`skills/`、`assets/`、`templates/` 因存在动态路径拼装，整目录保留。`prebuilds/<platform>` 只保留当前平台，其余整目录剔除。
-* **嵌入与磁盘分离**：`stageEmbeddable()` 将可嵌入资源（约 3877 文件 / 35 MB）暂存至 `.temp/embed-stage/node_modules` 后打入 exe（`preload/realpath.ts` 拦截 `realpathSync` 避免访问虚拟盘符 `B:\` 报 `ENOENT`）。以下四类永久保留在磁盘（`DISK_ONLY`）：
-1. **HTTP 静态资源与 `lib/client*.js`**：`createReadStream` 无法读取 `B:\~BUN` 虚拟路径；
+* **运行期按需裁剪**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包；仅保留运行期读取的 Markdown（`SKILL.md`、`descriptions/*.md`、`references/*.md`）；`skills/`、`assets/`、`resources/`、`templates/` 因存在动态路径拼装，**整目录保留**。`prebuilds/<platform>` 只保留当前平台（早先正则要求前导 `prebuilds/` 却拿单个路径段去匹配，六个平台全被打进包，已修）。
+
+* **嵌入与否的判定规则**：编译产物把资源放在虚拟根（`B:/~BUN/root/node_modules`），`node:fs` 能读，但**解析类 API 会落到真实 `node_modules`**。实测（exe 内执行）：
+
+| 用法 | 嵌入后 | 结论 |
+| --- | --- | --- |
+| `createRequire(import.meta.url)('pkg')` | 正常 | 可嵌入（bundler 已打包） |
+| `createRequire(...).resolve('pkg')` | `Cannot find module` | 必须落磁盘 |
+| `createRequire(...).resolve.paths('pkg')` | 空数组 | 必须落磁盘 |
+| `import.meta.resolve('pkg/sub')` | 指向真实 `node_modules` | 目标必须落磁盘 |
+| `readFileSync(join(import.meta.dir, ...))` | 正常（虚拟根可读） | 可嵌入 |
+| `new URL('../x', import.meta.url)` | 指向虚拟根上一级 | 需 `packageRelativeUrl` 垫片 |
+| 子进程按磁盘路径启动脚本 | 虚拟根不可执行 | 必须落磁盘 |
+
+* **嵌入与磁盘分离**：`stageEmbeddable()` 把可嵌入资源（492 文件 / 5.1 MB）暂存至 `.temp/embed-stage/node_modules` 后打进 exe（`preload/realpath.ts` 拦截 `realpathSync`，避免访问虚拟盘符 `B:\` 报 `ENOENT`）。以下四类永久留在磁盘（`DISK_ONLY`）：
+1. **HTTP 静态资源与 `lib/client*.js`**：`createReadStream` 读不到 `B:\~BUN` 虚拟路径；
 2. **子进程脚本**：需真实文件路径供运行时加载；
-3. **LibreOffice 引擎**：177 MB 独立二进制文件，无法嵌入；
+3. **LibreOffice 引擎**：177 MB 独立二进制，无法嵌入；
 4. **原生模块包**（`node-pty`）：`conpty.node` / `pty.node` 是真实 DLL，无法嵌入。
+
+* **相对 URL 垫片**（`preload/patches/package-relative-url.ts`）：`new URL('../skills/x.md', import.meta.url)` 这类读法在 exe 里会落到虚拟根上一级，因此统一改写成「原路径 → 嵌入根 `node_modules/<pkg>/` → 安装目录磁盘副本」三级查找。`scripts/checks.ts` 扫描全部 `@deepseek-ai/*/lib`，发现用了相对 URL 却既不在覆盖名单也不在「已知无需覆盖」表里时**中断构建**——这类缺失不会报错，只会让功能静默消失。
 * **安装锚点包**（`ANCHOR_PACKAGES`，287 个）：profile 组装时，`dsh-app-boot` 会**按包名**解析每个 bundle 以及 bundle patch 里 insert 的每个插件。所以这一整套必须**同桌吃饭**——都在 `vendor/` 里且 `lib` 完整：
   * `dsh` 自身（安装锚点的起点）
   * 所有带 `cordis.patch.yml` 的 bundle（27 个）
@@ -288,7 +303,7 @@ bumpp.config.ts             版本发布配置
 
 ## 已知限制
 
-* **冷启动慢于 Node**：同机实测 241 ms vs 101 ms（源于单文件加载解析约 19 MB JS 的开销，服务启动后性能反超）。
+* **冷启动慢于 Node**：同机实测 234 ms vs 101 ms（源于单文件加载解析约 19 MB JS 的开销，服务启动后性能反超）。
 * **不能用 AOT**：`--aot` 会移除 Bun 命令行，导致 `BUN_BE_BUN` 失效、全部子进程工具不可用，详见[构建选项评估](#构建选项评估为什么这些都用不了)。
 * **不支持 HMR**：JSC 无可替换的 ESM 模块缓存，插件降级为仅加载不监听。
 * **平台与组件差异**：
