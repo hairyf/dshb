@@ -1,7 +1,7 @@
 {
   "name": "@dshb/dsh",
   "type": "module",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Run DeepSeek Harness on Bun, and package it into a single executable",
   "license": "MIT",
   "repository": {
@@ -48,5 +48,8 @@
     "bumpp": "^12.3.0",
     "eslint": "^10.16.0",
     "typescript": "^5.0.0"
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.3-alpha.3"
   }
 }

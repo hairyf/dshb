@@ -14,10 +14,8 @@
 把上游 `dsh` 的 CLI 与 328 个插件打包进一个自带运行时的可执行文件，让**运行期**不再需要 Node：
 
 - 可执行文件里是 Bun 运行时 + 打包后的全部 JS（128.5 MB）
-- 依赖树（LibreOffice 引擎、文档、源码、原生模块）仍由 **npm** 安装到你项目的 `node_modules`
+- 依赖树（LibreOffice 引擎、文档、源码、原生模块）仍需安装到你项目的 `node_modules`
 - 启动器把这份依赖的位置告诉可执行文件，原生模块按真实路径加载
-
-**所以「零环境依赖」是不成立的**：安装这一步需要 Node 与 npm（`npx` / `npm i -g` 都走 npm），只是运行、子进程、PTY、沙箱不再需要第二个 Node。
 
 ## Features
 
@@ -40,7 +38,7 @@
 ## Usage
 
 ```bash
-npx @dshb/dsh --help                      # 免安装（仍由 npm 下载依赖）
+npx @dshb/dsh --help                      # 免安装
 npm i -g @dshb/dsh && dshb web            # 全局安装
 bun index.ts web --port 3085              # 源码模式，走 bunfig.toml 的 preload
 ```
