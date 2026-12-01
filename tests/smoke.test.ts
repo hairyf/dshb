@@ -8,7 +8,7 @@ import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES, VIRTUAL_MODULES } from '../preload/
 import { inlinePackageManifest } from '../preload/utils/manifest.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
 import { escapeRegExp, findFunctionRange, replaceFunction } from '../preload/utils/source.ts'
-import { EMBED_STAGE_DIR, ENGINE_PACKAGE, FULL_COPY, keep, keepPackage, skipPackage } from '../scripts/assets.gen.ts'
+import { ARTIFACT_SUFFIXES, EMBED_STAGE_DIR, ENGINE_PACKAGE, FULL_COPY, isNeverEmbed, keep, keepPackage, NEVER_EMBED_PREFIXES, SCOPED_DIR, SCOPED_PREFIX, skipPackage } from '../scripts/assets.gen.ts'
 import { directorySize, median } from '../scripts/benchmark.ts'
 import { PLATFORM_TARGETS } from '../scripts/platforms.ts'
 
@@ -129,6 +129,29 @@ describe('patch table', () => {
 })
 
 describe('asset pruning', () => {
+  test('作用域前缀命中永不嵌入名单，裸包不受影响', () => {
+    // 打包策略集中在 assets.gen.ts 顶部，这里锁住它们的语义。
+    expect(SCOPED_DIR).toBe('@deepseek-ai')
+    expect(SCOPED_PREFIX).toBe('@deepseek-ai/')
+    expect(NEVER_EMBED_PREFIXES).toContain(SCOPED_PREFIX)
+    expect(isNeverEmbed('@deepseek-ai/dsh-base')).toBe(true)
+    expect(isNeverEmbed('@deepseek-ai/dsh-experimental-inspector')).toBe(true)
+    // 裸包与其它作用域不在此列。
+    expect(isNeverEmbed('yaml')).toBe(false)
+    expect(isNeverEmbed('@other/pkg')).toBe(false)
+    // 同名前缀但缺斜杠不算命中。
+    expect(isNeverEmbed('@deepseek-ai')).toBe(false)
+  })
+
+  test('整包复制只剔运行期加载不到的产物', () => {
+    for (const suffix of ARTIFACT_SUFFIXES) {
+      expect(keep(['lib', `index.js${suffix}`], true)).toBe(false)
+    }
+    expect(keep(['lib', 'index.js'], true)).toBe(true)
+    expect(keep(['README.md'], true)).toBe(true)
+    expect(keep(['docs', 'guide', 'x.md'], true)).toBe(true)
+  })
+
   test('保留运行期资源，丢弃源码', () => {
     expect(keep(['package.json'], false)).toBe(true)
     expect(keep(['cordis.patch.yml'], false)).toBe(true)

@@ -76,12 +76,12 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 416 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 438 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
-| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 少量嵌入资源） | 130 MB |
-| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、原生模块） | 266 MB |
+| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS） | 129 MB |
+| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、原生模块） | 291 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 > 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
@@ -116,7 +116,7 @@ dist\dsh.exe web --port 3080
 | 二次启动到 HTTP 200 | **1160 ms** | 2050 ms |
 | 空闲常驻内存 | **225 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1554 req/s** | 1434 req/s |
-| 分发体积 | **416 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 分发体积 | **438 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
 ### 冷启动耗时拆解
 
@@ -205,7 +205,9 @@ bumpp.config.ts             版本发布配置
 
 ### 3. 目录布局、裁剪与嵌入边界
 
-* **磁盘布局**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包；剔除 `.map` / `.d.ts` / `.tsbuildinfo` / `.ts`；`skills/`、`assets/`、`resources/`、`templates/` 因存在动态路径拼装**整目录保留**；`docs/` 整棵保留；各包根目录的 `README.md` 保留（`dsh-doc` 技能的第一步就是读它），目录内的其它 Markdown 仍剔除；`src/` 不打包（约 30 MB 纯源码，`lib/` 已可读）。`prebuilds/<platform>` 只保留当前平台。
+* **磁盘布局**（`scripts/assets.gen.ts`）：构建前清空目标目录；`@deepseek-ai/*` **一律整包落盘**，只剔除 `.map` / `.d.ts` / `.tsbuildinfo` / `.pdb` 这类运行期绝不可能加载的产物；`prebuilds/<platform>` 只保留当前平台；`src/` 不打包（纯源码，`lib/` 已可读）。
+  
+  这条规则是从三次事故里换来的：按扩展名挑拣时，`docs/` 被剪掉导致 `dsh-doc` 找不到资料、包根 `README.md` 被剪掉导致技能第一步落空、`lib/devtools` 被剪掉导致 inspector 面板资源全 404——三次构建与测试都是绿的。裁掉的代价远大于省下的体积，所以这个前缀整体保留。
 
 * **`vendor` 与 `node_modules`**：发布包里资源目录只能叫 `vendor`——npm/bun 打包会无条件丢弃名为 `node_modules` 的目录，`files` 字段显式写了也没用。但 Node 的模块解析链只认 `node_modules`，名字不对时三条链路会一起落空，而且**全是静默的**：
 

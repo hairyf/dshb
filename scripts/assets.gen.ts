@@ -17,31 +17,39 @@ import { PLATFORM_TARGETS } from './platforms.ts'
 import { count, mb, ok, step } from './report.ts'
 
 /**
- * 复制一个文件到分发目录；JS 文件先过一遍构建期补丁。
- *
- * 磁盘上的 JS（子进程脚本、按路径读取的模块）不会被 Bun 的构建插件处理，
- * 所以这里复用同一张补丁表——否则 exe 内的代码是打过补丁的，磁盘上的却没有，
- * 两者行为不一致（例如 sandbox runner 的 import.meta.resolve 回退）。
- * @param source 源文件绝对路径。
- * @param destination 目标文件绝对路径。
+ * ── 打包策略（要调打包行为，改这一段）─────────────────────────
  */
-function copyPatched(source: string, destination: string): void {
-  mkdirSync(dirname(destination), { recursive: true })
-  if (!/\.(?:js|cjs|mjs)$/.test(source)) {
-    copyFileSync(source, destination)
-    return
-  }
-  const code = readFileSync(source, 'utf8')
-  let patched = code
-  for (const group of LOAD_PATCH_GROUPS) {
-    if (!group.filter.test(source))
-      continue
-    patched = applyPatchGroup(group, patched, source).code
-  }
-  if (patched === code)
-    copyFileSync(source, destination)
-  else
-    writeFileSync(destination, patched)
+
+/** 作用域目录名：本项目的包都挂在它下面。 */
+export const SCOPED_DIR = '@deepseek-ai'
+
+/** 作用域前缀，包全名用这个形式。 */
+export const SCOPED_PREFIX = `${SCOPED_DIR}/`
+
+/**
+ * 永不嵌入的前缀：命中这些前缀的包一律整包落到 vendor/，不参与 compile.assets。
+ *
+ * 为什么整包保留而不按扩展名挑：挑拣已经栽过三次——docs/ 被剪掉让 dsh-doc
+ * 找不到资料、包根 README.md 被剪掉让技能第一步落空、lib/devtools 被剪掉让
+ * inspector 面板资源全 404，三次构建与测试都是绿的。
+ */
+export const NEVER_EMBED_PREFIXES: readonly string[] = [SCOPED_PREFIX]
+
+/** 整包复制时仍剔除的产物后缀：运行期绝不可能加载。 */
+export const ARTIFACT_SUFFIXES: readonly string[] = [
+  '.map',
+  '.d.ts',
+  '.tsbuildinfo',
+  '.pdb',
+]
+
+/**
+ * 某个包是否永远不嵌入。
+ * @param name 包全名（如 @deepseek-ai/dsh-base）。
+ * @returns 命中 NEVER_EMBED_PREFIXES 时返回 true。
+ */
+export function isNeverEmbed(name: string): boolean {
+  return NEVER_EMBED_PREFIXES.some(prefix => name.startsWith(prefix))
 }
 
 /** 永远不进分发的目录。 */
@@ -148,7 +156,7 @@ export const FULL_COPY: ReadonlySet<string> = new Set(['libreoffice-kit', ENGINE
  */
 function bundlePackages(rootDir: string): Set<string> {
   const names = new Set<string>()
-  const scope = join(rootDir, '@deepseek-ai')
+  const scope = join(rootDir, SCOPED_DIR)
   if (!existsSync(scope))
     return names
   for (const entry of readdirSync(scope, { withFileTypes: true })) {
@@ -174,7 +182,7 @@ function bundlePackages(rootDir: string): Set<string> {
  */
 function bundlePluginPackages(rootDir: string, bundles: ReadonlySet<string>): Set<string> {
   const names = new Set<string>()
-  const scope = join(rootDir, '@deepseek-ai')
+  const scope = join(rootDir, SCOPED_DIR)
   for (const bundle of bundles) {
     const patchFile = join(scope, bundle, 'cordis.patch.yml')
     if (!existsSync(patchFile))
@@ -308,11 +316,24 @@ export const DISK_ONLY: ReadonlySet<string> = new Set([
  */
 export function diskOnlyPackages(rootDir: string, closure?: ReadonlySet<string>): Set<string> {
   const names = new Set<string>()
+  // 命中 NEVER_EMBED_PREFIXES 的包一律落盘，理由见该常量的注释。
+  for (const name of readdirSync(rootDir)) {
+    if (!name.startsWith('@')) {
+      if (existsSync(join(rootDir, name, 'package.json')))
+        names.add(name)
+      continue
+    }
+    for (const scoped of readdirSync(join(rootDir, name))) {
+      const qualified = `${name}/${scoped}`
+      if (isNeverEmbed(qualified) && existsSync(join(rootDir, name, scoped, 'package.json')))
+        names.add(qualified)
+    }
+  }
   for (const name of DISK_ONLY) {
     // 裸包在 node_modules 顶层，加了作用域前缀就找不到；作用域短名才需要补。
     names.add(existsSync(join(rootDir, name, 'package.json'))
       ? name
-      : `@deepseek-ai/${name}`)
+      : SCOPED_PREFIX + name)
   }
   // 闭包里的包全部落盘：子进程按真实路径解析 import。闭包同时含作用域包与裸包。
   for (const name of closure ?? subprocessClosure(rootDir))
@@ -535,16 +556,10 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
   // 整包复制优先：闭包里的包要能被真实 import。
   if (fullCopy) {
     const name = parts[parts.length - 1] ?? ''
-    if (/\.(?:map|d\.ts|tsbuildinfo)$/i.test(name))
+    // 只剔运行期绝不可能加载的产物；Markdown 一律保留——文档被漏掉时功能是
+    // 静默消失的，而它们加起来只有几 MB。
+    if (ARTIFACT_SUFFIXES.some(suffix => name.toLowerCase().endsWith(suffix)))
       return false
-    // 文档一律剔除；只有运行期真的会读的 Markdown（SKILL.md、issue 说明）例外。
-    if (DOC_FILE.test(name) && !RUNTIME_MARKDOWN.test(parts.join('/')))
-      return false
-    if (/\.md$/i.test(name)) {
-      const path = parts.join('/')
-      if (!RUNTIME_MARKDOWN.test(path) && !RUNTIME_RESOURCE_DIRS.test(path))
-        return false
-    }
     // koffi 的入口就在 src/koffi/ 下，那个目录必须留；
     // 其余 src / vendor / sources 只放源码与测试，运行期读不到。
     const inKoffiEntry = parts[0] === 'src' && parts[1] === 'koffi'
@@ -673,8 +688,8 @@ function collect(packageDir: string, fullCopy: boolean, keepLibJs: boolean): str
 }
 
 if (import.meta.main) {
-  const SOURCE = join(ROOT, 'node_modules', '@deepseek-ai')
-  const TARGET = join(ROOT, 'dist', 'node_modules', '@deepseek-ai')
+  const SOURCE = join(ROOT, 'node_modules', SCOPED_DIR)
+  const TARGET = join(ROOT, 'dist', 'node_modules', SCOPED_DIR)
 
   let packages = 0
   let skipped = 0
@@ -702,9 +717,11 @@ if (import.meta.main) {
       skipped += 1
       continue
     }
-    const qualified = `@deepseek-ai/${entry.name}`
+    const qualified = SCOPED_PREFIX + entry.name
     const inClosure = closure.has(qualified)
-    const kept = collect(packageDir, FULL_COPY.has(entry.name) || inClosure, KEEP_LIB_JS.has(entry.name))
+    // 作用域包一律整包复制：只剔 .map / .d.ts / .tsbuildinfo / .pdb 这类
+    // 运行期绝不可能加载的产物，不再按扩展名白名单挑拣。
+    const kept = collect(packageDir, true, KEEP_LIB_JS.has(entry.name) || inClosure)
     if (!keepPackage(entry.name, kept)) {
       skipped += 1
       continue
@@ -768,4 +785,32 @@ if (import.meta.main) {
   ok(`Scanned disk: ${count(packages)} packages, ${count(files)} files (${mb(bytes)}), skipped ${count(skipped)} packages`)
   ok(`Native deps: engine ${ENGINE_PACKAGE}, ${count(companions)} companion libs`)
   ok(`Embedded assets: ${count(staged.files)} files (${mb(staged.bytes)}) -> ${EMBED_STAGE_DIR}`)
+}
+
+/**
+ * 复制一个文件到分发目录；JS 文件先过一遍构建期补丁。
+ *
+ * 磁盘上的 JS（子进程脚本、按路径读取的模块）不会被 Bun 的构建插件处理，
+ * 所以这里复用同一张补丁表——否则 exe 内的代码是打过补丁的，磁盘上的却没有，
+ * 两者行为不一致（例如 sandbox runner 的 import.meta.resolve 回退）。
+ * @param source 源文件绝对路径。
+ * @param destination 目标文件绝对路径。
+ */
+function copyPatched(source: string, destination: string): void {
+  mkdirSync(dirname(destination), { recursive: true })
+  if (!/\.(?:js|cjs|mjs)$/.test(source)) {
+    copyFileSync(source, destination)
+    return
+  }
+  const code = readFileSync(source, 'utf8')
+  let patched = code
+  for (const group of LOAD_PATCH_GROUPS) {
+    if (!group.filter.test(source))
+      continue
+    patched = applyPatchGroup(group, patched, source).code
+  }
+  if (patched === code)
+    copyFileSync(source, destination)
+  else
+    writeFileSync(destination, patched)
 }
