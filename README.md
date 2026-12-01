@@ -76,11 +76,11 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 414 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 416 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
-| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 嵌入资源） | 129 MB |
+| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 嵌入资源） | 130 MB |
 | `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、bundle 及其插件、子进程闭包、原生模块） | 267 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
@@ -111,11 +111,11 @@ dist\dsh.exe web --port 3080
 
 | 指标 | dshb | 官方 Node |
 | --- | --- | --- |
-| 冷启动 `--version` | 234 ms | **101 ms** |
+| 冷启动 `--version` | 256 ms | **101 ms** |
 | 启动到首个 HTTP 200 | **1040 ms** | 2050 ms |
 | 空闲常驻内存 | **226 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1702 req/s** | 1434 req/s |
-| 分发体积 | **414 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 分发体积 | **416 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
 ### 冷启动耗时拆解
 
@@ -254,7 +254,11 @@ bumpp.config.ts             版本发布配置
 | `new URL('../x', import.meta.url)` | 指向虚拟根上一级 | 需 `packageRelativeUrl` 垫片 |
 | 子进程按磁盘路径启动脚本 | 虚拟根不可执行 | 必须落磁盘 |
 
-* **嵌入与磁盘分离**：`stageEmbeddable()` 把可嵌入资源（492 文件 / 5.1 MB）暂存至 `.temp/embed-stage/node_modules` 后打进 exe（`preload/realpath.ts` 拦截 `realpathSync`，避免访问虚拟盘符 `B:\` 报 `ENOENT`）。以下四类永久留在磁盘（`DISK_ONLY`）：
+* **嵌入与磁盘分离**：`stageEmbeddable()` 把可嵌入资源（193 文件 / 1.4 MB）暂存至 `.temp/embed-stage/node_modules`，再由 `compile.assets` 打进 exe（`preload/realpath.ts` 拦截 `realpathSync`，避免访问虚拟盘符 `B:\` 报 `ENOENT`）。嵌入**默认开启**：早先它由 `DSH_BUN_EMBED_ASSETS=1` 控制，而全仓库无人设置该变量，于是暂存区每次白建、可嵌入文件一个都没进 exe。需要对比时设 `DSH_BUN_NO_EMBED=1`。
+
+* **裸包不重复**：`node-pty`、`koffi`、`yaml`、`undici` 这类非作用域包一律落盘（子进程按真实路径解析 import），因此不能再嵌一份。早先 `diskOnlyPackages()` 无条件给名字补 `@deepseek-ai/` 前缀，裸包永远匹配不上，同一批文件在 exe 与 `vendor/` 各存一份，实测重复 3.7 MB（暂存区 5.1 MB → 1.4 MB）。
+
+以下四类永久留在磁盘（`DISK_ONLY`）：
 1. **HTTP 静态资源与 `lib/client*.js`**：`createReadStream` 读不到 `B:\~BUN` 虚拟路径；
 2. **子进程脚本**：需真实文件路径供运行时加载；
 3. **LibreOffice 引擎**：177 MB 独立二进制，无法嵌入；
@@ -303,7 +307,7 @@ bumpp.config.ts             版本发布配置
 
 ## 已知限制
 
-* **冷启动慢于 Node**：同机实测 234 ms vs 101 ms（源于单文件加载解析约 19 MB JS 的开销，服务启动后性能反超）。
+* **冷启动慢于 Node**：同机实测 256 ms vs 101 ms（源于单文件加载解析约 19 MB JS 的开销，服务启动后性能反超）。
 * **不能用 AOT**：`--aot` 会移除 Bun 命令行，导致 `BUN_BE_BUN` 失效、全部子进程工具不可用，详见[构建选项评估](#构建选项评估为什么这些都用不了)。
 * **不支持 HMR**：JSC 无可替换的 ESM 模块缓存，插件降级为仅加载不监听。
 * **平台与组件差异**：

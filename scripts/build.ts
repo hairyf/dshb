@@ -18,8 +18,19 @@ const OUTFILE = join(ROOT, 'dist', process.platform === 'win32'
   ? 'dsh.exe'
   : 'dsh')
 
-/** 是否把 dist/node_modules 嵌进可执行文件；默认关闭，见 README「资产嵌入」。 */
-const EMBED_ASSETS = process.env.DSH_BUN_EMBED_ASSETS === '1'
+/**
+ * 是否把暂存的可嵌入资源打进可执行文件。
+ *
+ * 必须是**开启**的：`scripts/assets.gen.ts` 先把可嵌入资源分拣到
+ * `.temp/embed-stage/node_modules`，只有这里真的嵌入，那些文件才存在。
+ * 早先这一行是 `process.env.DSH_BUN_EMBED_ASSETS === '1'`，而全仓库没有任何
+ * 地方设置它——于是暂存区每次都白建、可嵌入文件一个都没进 exe，像
+ * dsh-session-persistence-sqlite 这种不在磁盘保留集里的包，运行期连
+ * `resources/sql/*.sql` 都找不到。
+ *
+ * 需要临时关掉做对比时设 DSH_BUN_NO_EMBED=1。
+ */
+const EMBED_ASSETS = process.env.DSH_BUN_NO_EMBED !== '1'
 
 /**
  * 嵌入用的暂存目录：compile.assets 只有包含列表、没有排除项，

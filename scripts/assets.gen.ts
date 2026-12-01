@@ -276,18 +276,34 @@ export const DISK_ONLY: ReadonlySet<string> = new Set([
 ])
 
 /**
- * 磁盘保留集 = 固定名单 + 子进程闭包里的作用域包。
- * 闭包由 subprocessClosure() 从两个入口包按 dependencies 做 BFS 得出。
+ * 磁盘保留集 = 固定名单 + 裸包 + 子进态闭包。
+ *
+ * 集合里的名字直接与 keptPackages 的键比对，所以必须**原样**写出包在
+ * node_modules 里的名字：
+ *   - 作用域包是 `@deepseek-ai/dsh-base`
+ *   - 裸包是 `node-pty`、`koffi`、`yaml`、`undici`
+ *
+ * 早先无条件给 DISK_ONLY 里的名字补 `@deepseek-ai/` 前缀，裸包于是永远匹配
+ * 不上，被当成「可嵌入」再打进 exe 一份——同一批文件在 vendor/ 里已经有一份
+ * （裸包是无条件落盘的），实测重复 3.7 MB。
+ *
  * @param rootDir 项目的 node_modules。
- * @returns 需要留在磁盘上的包名（含作用域前缀）。
+ * @param closure 预先算好的子进程闭包；不传则现算。
+ * @returns 需要留在磁盘上的包名（作用域包带前缀，裸包不带）。
  */
-export function diskOnlyPackages(rootDir: string): Set<string> {
+export function diskOnlyPackages(rootDir: string, closure?: ReadonlySet<string>): Set<string> {
   const names = new Set<string>()
-  for (const name of DISK_ONLY) names.add(`@deepseek-ai/${name}`)
-  for (const name of subprocessClosure(rootDir)) {
-    if (name.startsWith('@deepseek-ai/'))
-      names.add(name)
+  for (const name of DISK_ONLY) {
+    // 裸包在 node_modules 顶层，加了作用域前缀就找不到；作用域短名才需要补。
+    names.add(existsSync(join(rootDir, name, 'package.json'))
+      ? name
+      : `@deepseek-ai/${name}`)
   }
+  // 闭包里的包全部落盘：子进程按真实路径解析 import。闭包同时含作用域包与裸包。
+  for (const name of closure ?? subprocessClosure(rootDir))
+    names.add(name)
+  for (const name of NATIVE_LAZY_PACKAGES)
+    names.add(name)
   return names
 }
 
@@ -639,7 +655,7 @@ if (import.meta.main) {
   /** 每个包最终保留哪些文件；嵌入阶段复用同一份清单。 */
   const keptPackages = new Map<string, readonly string[]>()
   /** 必须留在磁盘上的包（含子进程闭包）。 */
-  const diskOnly = diskOnlyPackages(join(ROOT, 'node_modules'))
+  const diskOnly = diskOnlyPackages(join(ROOT, 'node_modules'), closure)
 
   for (const entry of readdirSync(SOURCE, { withFileTypes: true })) {
     if (!entry.isDirectory())
