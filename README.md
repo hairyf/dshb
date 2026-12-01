@@ -76,12 +76,12 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 416 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 377 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
 | `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 嵌入资源） | 130 MB |
-| `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、bundle 及其插件、子进程闭包、原生模块） | 267 MB |
+| `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、bundle 及其插件、子进程闭包、原生模块） | 228 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 > 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
@@ -115,7 +115,7 @@ dist\dsh.exe web --port 3080
 | 启动到首个 HTTP 200 | **1040 ms** | 2050 ms |
 | 空闲常驻内存 | **226 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1702 req/s** | 1434 req/s |
-| 分发体积 | **416 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 分发体积 | **377 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
 ### 冷启动耗时拆解
 
@@ -260,13 +260,13 @@ bumpp.config.ts             版本发布配置
 
 `vendor/` 实测分布（Windows x64）：
 
-| 类别 | 文件 | 体积 | 为什么不能嵌 |
-| --- | --- | --- | --- |
-| LibreOffice 引擎 | 1 | 188.2 MB | 外部二进制，由子进程执行 |
-| 锚点包（286 个） | 4512 | 74.3 MB | profile 按包名用 `resolve.paths()` 定位，虚拟根下返回空 |
-| 其它（闭包/原生/整包复制） | 707 | 4.9 MB | 子进程按真实路径 import；原生模块要 dlopen |
+| 类别 | 体积 | 为什么留在磁盘 |
+| --- | --- | --- |
+| LibreOffice 引擎 | 188.9 MB | 外部二进制，由子进程执行 |
+| 锚点包「壳」（286 个） | 约 35 MB | profile 按包名用 `resolve.paths()` 定位，虚拟根下返回空；但只需真实**目录**存在 |
+| 闭包 / 原生 / 整包复制 | 约 4 MB | 子进程按真实路径 import；原生模块要 dlopen |
 
-锚点包里 `lib/*.js` 约 43.4 MB —— 这部分理论上是已 bundle 的重复，但要让它们离开磁盘，得先让 `packageDirFromAnchor` 能在虚拟根上工作，属于会动到插件加载核心的改造，暂不尝试。
+锚点包只保留壳：`package.json`、`cordis.patch.yml`、`locale/`、`assets/`，以及**浏览器要下载的 `lib/client*.js`**（HTTP 路由用 `createReadStream` 读真实文件）。它们的 `lib/index.js` 已经 bundle 进 exe，不再在磁盘留一份 —— 这一项让分发从 416 MB 降到 377 MB、文件数从 5522 降到 4538。
 
 以下四类永久留在磁盘（`DISK_ONLY`）：
 1. **HTTP 静态资源与 `lib/client*.js`**：`createReadStream` 读不到 `B:\~BUN` 虚拟路径；
