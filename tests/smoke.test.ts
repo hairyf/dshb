@@ -10,6 +10,7 @@ import { applyPatchGroup } from '../preload/utils/patch.ts'
 import { escapeRegExp, findFunctionRange, replaceFunction } from '../preload/utils/source.ts'
 import { EMBED_STAGE_DIR, ENGINE_PACKAGE, FULL_COPY, keep, keepPackage, skipPackage } from '../scripts/assets.gen.ts'
 import { directorySize, median } from '../scripts/benchmark.ts'
+import { PLATFORM_TARGETS } from '../scripts/platforms.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'dshb-test-'))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
@@ -171,7 +172,14 @@ describe('asset pruning', () => {
   })
 
   test('只保留当前平台的引擎包', () => {
-    expect(ENGINE_PACKAGE).toBe(`libreoffice-kit-${process.platform}-${process.arch}`)
+    // 名字来自 platform 表：Linux 的引擎包带 libc 后缀，拼不出来。
+    const target = PLATFORM_TARGETS.find(
+      (entry: { os: string, cpu: string }) => entry.os === process.platform && entry.cpu === process.arch,
+    )
+    expect(target).toBeDefined()
+    const expected = target?.engine.replace(/^@deepseek-ai\//, '') ?? ''
+    expect(expected).not.toBe('')
+    expect(ENGINE_PACKAGE).toBe(expected)
     expect(FULL_COPY.has(ENGINE_PACKAGE)).toBe(true)
     expect(skipPackage(ENGINE_PACKAGE)).toBe(false)
     expect(skipPackage('libreoffice-kit-wasm')).toBe(true)
