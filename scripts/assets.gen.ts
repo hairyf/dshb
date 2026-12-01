@@ -177,6 +177,12 @@ export const NATIVE_LAZY_PACKAGES: ReadonlySet<string> = new Set([
 /** 项目根目录。 */
 const ROOT = join(import.meta.dir, '..')
 
+/** 构建期 metafile 扫描写下的「已内联进 exe 的源文件」（绝对路径）。 */
+const BUNDLED_INPUTS_FILE = join(ROOT, '.temp', 'bundled-inputs.json')
+
+/** 空集合：没有扫描结果时的回退，语义是「什么都别跳过」。 */
+const EMPTY_SET: ReadonlySet<string> = new Set()
+
 /** 嵌入暂存目录名；相对路径与 dist/node_modules 一致，嵌入后落在 <虚拟根>/node_modules。 */
 export const EMBED_STAGE_DIR = join('.temp', 'embed-stage', 'node_modules')
 
@@ -260,6 +266,24 @@ export function keep(parts: readonly string[]): boolean {
   // 只剔运行期绝不可能加载的产物。其余一律保留，包括 src/ 与 .ts 源码：
   // 运行期读不到它们，但 AI 读源码要靠它们，漏掉同样只是静默降级。
   return !ARTIFACT_SUFFIXES.some(suffix => name.toLowerCase().endsWith(suffix))
+}
+
+/**
+ * 读构建期扫描出的「已内联进 exe 的源文件」。
+ *
+ * 读不到就返回空集合，也就是**什么都不跳过**——扫描失败时多留几 MB，
+ * 好过因为一张过期清单把需要的文件删掉。
+ * @returns 绝对路径集合（反斜杠已统一成 `/`）。
+ */
+function bundledInputs(): ReadonlySet<string> {
+  if (!existsSync(BUNDLED_INPUTS_FILE))
+    return EMPTY_SET
+  try {
+    return new Set(JSON.parse(readFileSync(BUNDLED_INPUTS_FILE, 'utf8')) as string[])
+  }
+  catch {
+    return EMPTY_SET
+  }
 }
 
 /** 非当前平台的引擎包直接跳过。 */
@@ -349,7 +373,15 @@ if (import.meta.main) {
     const qualified = SCOPED_PREFIX + entry.name
     // 作用域包一律整包复制：只剔 .map / .d.ts / .tsbuildinfo / .pdb 这类
     // 运行期绝不可能加载的产物，不再按扩展名白名单挑拣。
-    const kept = collect(packageDir)
+    //
+    // 例外是「已经内联进 exe 的 lib 代码」——磁盘上那份是逐字节的重复。
+    // 子进程闭包里的包不能动：它们会被真实进程按绝对路径 import。
+    const bundled = closure.has(qualified) ? EMPTY_SET : bundledInputs()
+    const kept = collect(packageDir).filter((relativePath) => {
+      if (bundled.size === 0 || !/^lib\/.+\.(?:js|mjs|cjs)$/.test(relativePath))
+        return true
+      return !bundled.has(join(packageDir, ...relativePath.split('/')).replaceAll('\\', '/'))
+    })
     if (kept.length === 0) {
       skipped += 1
       continue

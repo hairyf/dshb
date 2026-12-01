@@ -76,12 +76,12 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 500 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 487 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
 | `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS） | 129 MB |
-| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、源码、原生模块） | 354 MB |
+| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、源码、原生模块） | 341 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 > 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
@@ -121,8 +121,8 @@ dist\dsh.exe web --port 3080
 | 二次启动到 HTTP 200 | **1.4 s** | 1.8 s | 快 22% |
 | 空闲常驻内存 | **227 MB** | 299 MB | 少 24% |
 | 并发吞吐（200 并发） | **1540 req/s** | 1198 req/s | 高 29% |
-| 分发体积（磁盘） | **500 MB** | 832 MB + Node 运行时 | — |
-| 分发体积（下载） | **182 MB**（gzip tarball） | 官方平台包压缩后另计 | — |
+| 分发体积（磁盘） | **487 MB** | 832 MB + Node 运行时 | — |
+| 分发体积（下载） | **177 MB**（gzip tarball） | 官方平台包压缩后另计 | — |
 
 冷启动的差距不是 Bun 慢，而是**单文件设计把 328 个插件打进了一个 15.7 MB 的 bundle**：实测去掉插件注册表后同一个 exe 只需 63 ms（`--version`）。让插件改从磁盘加载能回到 62 ms，但需要补 57 个依赖包共 50.4 MB，得不偿失，因此保持现状。
 

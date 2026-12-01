@@ -4,8 +4,8 @@
 // 步骤编号通过 DSHB_BUILD_STEPS / DSHB_BUILD_STEP 环境变量传给子进程，
 // 输出格式由 scripts/report.ts 统一管理。
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join, relative, resolve, sep } from 'node:path'
 import process from 'node:process'
 import { dshBuildPlugin } from '../preload/build.ts'
 import { EMBED_STAGE_DIR } from './assets.gen.ts'
@@ -63,10 +63,39 @@ async function runGenerator(script: string, index: number): Promise<void> {
   }
 }
 
+/**
+ * 先跑一遍纯打包（不编译），把「哪些文件会被内联进 exe」记下来。
+ *
+ * 这些文件在磁盘上的副本是纯重复：bundle 里已经有一份，运行期不会再从磁盘读。
+ * assets 步骤据此跳过它们，分发目录因此少掉十几 MB。用 bun 自己的 metafile 而不是
+ * 猜路径，因为「会不会被内联」由打包器的解析结果决定，人工判断迟早会错。
+ *
+ * 只写到 .temp，不产出任何分发内容；assets.gen.ts 读不到时按「不跳过」处理。
+ */
+async function scanBundleInputs(): Promise<void> {
+  const result = await Bun.build({
+    entrypoints: [ENTRY],
+    plugins: [dshBuildPlugin],
+    target: 'bun',
+    minify: { whitespace: true, syntax: true },
+    metafile: true,
+    outdir: join(ROOT, '.temp', 'bundle-scan'),
+  })
+  if (!result.success || result.metafile === undefined) {
+    fail('Bundle scan failed; assets will keep every file')
+    writeFileSync(join(ROOT, '.temp', 'bundled-inputs.json'), '[]', 'utf8')
+    return
+  }
+  const absolute = Object.keys(result.metafile.inputs)
+    .map(path => resolve(ROOT, path).replaceAll('\\', '/'))
+  writeFileSync(join(ROOT, '.temp', 'bundled-inputs.json'), JSON.stringify(absolute), 'utf8')
+}
+
 if (import.meta.main) {
   const started = Date.now()
   const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }
   beginBuild(5, version)
+  await scanBundleInputs()
 
   await runGenerator('platforms.gen.ts', 1)
   await runGenerator('builtins.gen.ts', 2)
