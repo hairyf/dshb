@@ -173,6 +173,27 @@ if (import.meta.main) {
 }
 
 /**
+ * 在引擎包内递归找一个可执行入口。
+ * @param dir 引擎包目录。
+ * @param depth 剩余递归深度。
+ * @returns 找到入口时返回 true。
+ */
+function hasEngineBinary(dir: string, depth = 4): boolean {
+  if (depth < 0 || !existsSync(dir))
+    return false
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (hasEngineBinary(join(dir, entry.name), depth - 1))
+        return true
+      continue
+    }
+    if (/^(?:dsoffice|soffice)(?:\.exe|\.bin)?$/i.test(entry.name))
+      return true
+  }
+  return false
+}
+
+/**
  * 校验交付目录里的关键路径。
  * @param dist 平台包里的 dist 目录。
  */
@@ -188,14 +209,15 @@ function verifyPackagedLayout(dist: string): void {
   ]
   const missing = required.filter(relative => !existsSync(join(dist, ...relative.split('/'))))
 
-  // LibreOffice 引擎的包名带平台后缀（libreoffice-kit-win32-x64 /
-  // libreoffice-kit-darwin-arm64 / …），所以按目录扫，不写死名字。
+  // LibreOffice 引擎的包名与入口名都带平台差异：包名有平台后缀
+  // （libreoffice-kit-win32-x64 / -linux-x64 / -darwin-arm64 …），入口在 Windows
+  // 是 bin/dsoffice.exe，POSIX 的布局与文件名都不同。所以只在包内递归找一个
+  // dsoffice*/soffice* 可执行文件，既不写死名字，也仍能抓到「引擎整个没打进去」。
   const scoped = join(dist, 'vendor', '@deepseek-ai')
   const engines = existsSync(scoped)
     ? readdirSync(scoped)
         .filter(name => name.startsWith('libreoffice-kit'))
-        .filter(name => ['dsoffice', 'dsoffice.exe']
-          .some(binary => existsSync(join(scoped, name, 'bin', binary))))
+        .filter(name => hasEngineBinary(join(scoped, name)))
     : []
   if (engines.length === 0)
     missing.push('vendor/@deepseek-ai/libreoffice-kit*/bin/dsoffice[.exe]')
