@@ -6,10 +6,17 @@
 //   dsh-speech-to-text-sensevoice ../runtime/assets.json
 //   dsh-sandbox-windows-acl       ../assets/<skill>/
 //
-// 编译产物里 import.meta.url 指向 exe 自身（file:///B:/~BUN/root/dsh.exe），
+// 编译产物里 **所有** 被打包的模块共享入口的 import.meta.url，它指向 exe 自身
+// （实测 file:///B:/~BUN/root/probe2，即使该模块在 lib/inner.ts 里也一样），
 // 于是 ../skills/ 解析到 B:/~BUN/skills/ —— 那里没有文件，读取静默失败，
 // 技能与提示词随之缺失。这是同一类根因，用一个通用垫片统一修：
-// 先按原路径找，再找嵌入根下的 node_modules/<pkg>/，最后找安装目录的磁盘副本。
+//   1. 原路径（源码模式下直接命中）
+//   2. <exe 目录>/node_modules/<pkg>/...（--asset 嵌入的落点，实测即此处）
+//   3. <安装根>/<pkg>/...（该包整体落磁盘时的副本）
+//
+// 第 2 级最关键：`compile.assets: ['.temp/embed-stage/node_modules']` 只取路径
+// 最后一段，嵌入后落在 <import.meta.dir>/node_modules，而 import.meta.dir 正是
+// exe 所在目录，与这里的拼法完全对上。
 import type { LoadPatch } from '../utils/patch.ts'
 
 /** 匹配 new URL(<相对路径>, import.meta.url)，只处理 ./ 或 ../ 开头的字面量。 */

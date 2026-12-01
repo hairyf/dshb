@@ -8,7 +8,7 @@ import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES, VIRTUAL_MODULES } from '../preload/
 import { inlinePackageManifest } from '../preload/utils/manifest.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
 import { escapeRegExp, findFunctionRange, replaceFunction } from '../preload/utils/source.ts'
-import { ENGINE_PACKAGE, FULL_COPY, keep, keepPackage, skipPackage } from '../scripts/assets.gen.ts'
+import { EMBED_STAGE_DIR, ENGINE_PACKAGE, FULL_COPY, keep, keepPackage, skipPackage } from '../scripts/assets.gen.ts'
 import { directorySize, median } from '../scripts/benchmark.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'dshb-test-'))
@@ -187,6 +187,13 @@ describe('asset pruning', () => {
     // 空文件列表一律剔除，锚点也不例外。
     expect(keepPackage('dsh-session', [])).toBe(false)
     expect(keepPackage('dsh-session', ['package.json', 'cordis.patch.yml'])).toBe(true)
+  })
+
+  test('嵌入暂存目录的最后一段是 node_modules', () => {
+    // compile.assets 只取路径最后一段，嵌入后落在 <exe 目录>/<最后一段>；
+    // package-relative-url 垫片的第 2 级正是按 <exe 目录>/node_modules/<pkg>/ 拼。
+    // 两边一旦不一致，嵌入的文件就再也找不到（读取静默失败）。
+    expect(EMBED_STAGE_DIR.split(/[\\/]/).pop()).toBe('node_modules')
   })
 
   test('resources/ 整目录保留，扩展名不进白名单也要留', () => {
