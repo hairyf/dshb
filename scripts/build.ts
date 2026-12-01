@@ -89,6 +89,17 @@ if (import.meta.main) {
     // dsh-api-gateway 用 Function.prototype.toString 提取参数名做 RPC 绑定，
     // minify.identifiers 会把参数名改成 a/b/c 从而破坏它；
     // whitespace 与 syntax 都保留形参名（实测 toString 仍是 "(alpha,beta,gamma)"）。
+    // 暂不设 mainFields：收益与代价都测不出来，保持默认以减少变量。
+    //
+    // 官方文档指出编译产物对 import 优先 `"module"`，而 `bun run` / Node 优先
+    // `"main"`；依赖里 142 个包同时声明两者，理论上存在「exe 与源码模式加载不同
+    // 产物」的偏差。加 `mainFields: ['main','module']` 实测：体积不变（128.5 MB）、
+    // 功能全绿（测试 + PTY + web + BUN_BE_BUN），但冷启动 256/257/259 ms，
+    // 回退后同一台机器反而 259/269 ms —— 本机噪声大于差异，无法下结论。
+    //
+    // 也就是说：没有证据表明它修好了什么，也没有证据表明它拖慢了谁。
+    // 按「不为测不准的收益增加变量」的取舍保持默认。若将来真的遇到某个包因
+    // 字段顺序而行为不一致，再单独加这一行并做前后对比。
     minify: { whitespace: true, syntax: true },
     // 不能用 bytecode（Bun 1.4.5 / 1.4.6 实测）：
     // 字节码编译器不支持顶层 await，报
