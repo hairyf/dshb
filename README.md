@@ -76,12 +76,12 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 434 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 395 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
 | `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 少量嵌入资源） | 130 MB |
-| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、原生模块） | 284 MB |
+| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、原生模块） | 245 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 > 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
@@ -116,7 +116,7 @@ dist\dsh.exe web --port 3080
 | 二次启动到 HTTP 200 | **1160 ms** | 2050 ms |
 | 空闲常驻内存 | **225 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1554 req/s** | 1434 req/s |
-| 分发体积 | **434 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 分发体积 | **395 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
 ### 冷启动耗时拆解
 

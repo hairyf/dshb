@@ -239,9 +239,6 @@ const KEEP_LIB_JS = new Set([
   // 且 spawnRunnerInvocation() 用 import.meta.resolve 定位它——编译产物里解析不到，
   // 必须让这个包的真实文件留在磁盘上。
   'dsh-subprocess-local',
-  // 锚点包：install.ts 用 dsh 的 package.json 判断「磁盘上有没有真包」，
-  // 上游再从它出发按包名找 bundle，所以三者的 lib 都要完整保留。
-  ...ANCHOR_PACKAGES,
 ])
 
 /**
@@ -285,6 +282,12 @@ export const DISK_ONLY: ReadonlySet<string> = new Set([
   ...FULL_COPY,
   ...KEEP_LIB_JS,
   ...HTTP_ASSET_PACKAGES,
+  // 锚点包需要真实目录（profile 按包名解析 bundle），但不需要 lib/：
+  // 这些模块已经 bundle 进 exe。只保留 package.json、cordis.patch.yml、
+  // locale/assets，以及浏览器要下载的 lib/client*.js（HTTP 路由按真实路径
+  // 流式返回）。早期这项优化栽在 vendor 命名上——解析链断掉导致客户端模块
+  // 清单为空——现在二进制启动时会建 node_modules 联接，前提已经成立。
+  ...ANCHOR_PACKAGES,
 ])
 
 /**
