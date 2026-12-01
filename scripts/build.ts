@@ -201,7 +201,19 @@ function verifyPackagedLayout(dist: string): void {
   const required = [
     // 文档：官方 npm 布局规定的位置，dsh-doc 技能照此查找。
     'vendor/@deepseek-ai/dsh/docs/user/index.md',
+    // 源码与包根 README：dsh-doc 技能读完文档后按需翻实现文件，AI 也直接读它们。
+    // 这些文件运行期一个都不会加载，被裁掉时构建与测试全绿——所以在这里点名。
+    'vendor/@deepseek-ai/dsh/src/bin.ts',
+    'vendor/@deepseek-ai/dsh/README.md',
     'vendor/@deepseek-ai/dsh/package.json',
+    // 搜索工具把 rg 当外部进程启动，二进制不在就会在每次 grep 时失败。
+    process.platform === 'win32'
+      ? 'vendor/@vscode/ripgrep-win32-x64/bin/rg.exe'
+      : `vendor/@vscode/ripgrep-${process.platform}-${process.arch}/bin/rg`,
+    // 语音转写引擎：补丁按绝对路径加载这个 .node。
+    process.platform === 'win32'
+      ? 'vendor/sherpa-onnx-win-x64/sherpa-onnx.node'
+      : `vendor/sherpa-onnx-${process.platform}-${process.arch}/sherpa-onnx.node`,
     // 原生模块：Windows 只有 conpty，POSIX 是 pty。
     process.platform === 'win32'
       ? 'vendor/node-pty/prebuilds/win32-x64/conpty.node'
