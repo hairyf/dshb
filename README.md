@@ -314,6 +314,7 @@ bumpp.config.ts             版本发布配置
   * 不分发 `@deepseek-ai/libreoffice-kit-wasm`（使用当前平台原生引擎）；
   * Windows 暂不支持 `@deepseek-ai/node-addon-system`（无对应平台包）；
   * 不支持 `musl` 系统（上游无对应 LibreOffice 引擎）。
+* **macOS 产物未签名公证**：不持有 Developer ID，因此首次运行会触发 Gatekeeper 提示（「右键 → 打开」或 `xattr -d com.apple.quarantine` 放行）。自行签名时必须带 `com.apple.security.cs.allow-jit` 等 entitlements，否则 JIT 被拒、`dsh` 起不来。
 
 ## Development
 
