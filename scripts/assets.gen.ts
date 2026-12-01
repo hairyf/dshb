@@ -115,6 +115,17 @@ export const ENGINE_PACKAGE = PLATFORM_TARGETS.find(
  */
 export const NATIVE_LAZY_PACKAGES: ReadonlySet<string> = new Set([
   'node-pty',
+  // 语音转写引擎：`sherpa-onnx-node/addon.js` 被补丁改成按绝对路径加载
+  // `sherpa-onnx-<platform>/sherpa-onnx.node`，所以这个平台包必须真实落盘。
+  // 它是可选依赖，既不进子进程闭包、也不属于作用域包，不显式列出就会被漏掉——
+  // 官方桌面版把同一份 22 MB 的文件解包在 app.asar.unpacked 里。
+  `sherpa-onnx-${process.platform === 'win32'
+    ? 'win'
+    : process.platform}-${process.arch}`,
+  // 搜索工具把 ripgrep 当外部进程启动（dsh-util-ripgrep 读 @vscode/ripgrep 的
+  // rgPath），二进制必须真实存在；平台包是可选依赖，同样不在闭包里。
+  '@vscode/ripgrep',
+  `@vscode/ripgrep-${process.platform}-${process.arch}`,
 ])
 
 /**
@@ -362,10 +373,11 @@ if (import.meta.main) {
     ...closure,
     ...NATIVE_LAZY_PACKAGES,
   ])
+  // 作用域包也要能进这条路径：@vscode/ripgrep 这类必须在磁盘上的包不在
+  // @deepseek-ai 下，早先直接 `if (name.startsWith('@')) continue` 把它们全跳过了。
   for (const name of [...barePackages].sort()) {
-    if (name.startsWith('@'))
-      continue
-    const packageDir = join(ROOT, 'node_modules', name)
+    const segments = name.split('/')
+    const packageDir = join(ROOT, 'node_modules', ...segments)
     if (!existsSync(join(packageDir, 'package.json')))
       continue
     const skip = UNUSED_SUBPATHS[name] ?? []
@@ -373,7 +385,7 @@ if (import.meta.main) {
       .filter(relativePath => !skip.some(prefix => relativePath.startsWith(prefix)))
     keptPackages.set(name, kept)
     for (const relativePath of kept) {
-      const destination = join(rootTarget, name, ...relativePath.split('/'))
+      const destination = join(rootTarget, ...segments, ...relativePath.split('/'))
       copyPatched(join(packageDir, ...relativePath.split('/')), destination)
       files += 1
       bytes += statSync(destination).size
