@@ -169,7 +169,7 @@ preload/                    运行期兼容层
   patches/                  单文件纯导出补丁模块（index.ts 定义优先级顺序）
   utils/                    补丁工具集（源码替换、清单内联、通配符兜底）
 scripts/
-  build.ts                  构建编排（5 步：清单 → 注册表 → 资源 → 编译 → 移入平台包）
+  build.ts                  构建编排（5 步：清单 → 注册表 → 资源 → 编译 → 移入平台包 → 关键路径校验）
   assets.gen.ts             生成 dist/node_modules 与嵌入暂存目录
   builtins.gen.ts           生成内置插件注册表
   platforms.ts              平台目标定义（6 个 os/cpu 组合）
