@@ -592,6 +592,11 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
     return true
   if (/^client.*\.js$/.test(name))
     return true
+  // devtools 整个目录都通过 HTTP 发给浏览器（inspector 的开发者工具 UI）：
+  // 里面的 chunks/*.js、entrypoints/*/*.js 有 20 MB 左右，按名字判断会全部误剪，
+  // 结果是面板能打开、内部资源全 404。所以按目录整体放行。
+  if (parts[0] === 'lib' && parts[1] === 'devtools')
+    return true
   // Markdown 只放行运行期会读的那几种，其余（README/CHANGELOG/doc）不进分发。
   if (/\.md$/i.test(name)) {
     const path = parts.join('/')
