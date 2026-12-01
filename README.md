@@ -258,6 +258,16 @@ bumpp.config.ts             版本发布配置
 
 * **裸包不重复**：`node-pty`、`koffi`、`yaml`、`undici` 这类非作用域包一律落盘（子进程按真实路径解析 import），因此不能再嵌一份。早先 `diskOnlyPackages()` 无条件给名字补 `@deepseek-ai/` 前缀，裸包永远匹配不上，同一批文件在 exe 与 `vendor/` 各存一份，实测重复 3.7 MB（暂存区 5.1 MB → 1.4 MB）。
 
+`vendor/` 实测分布（Windows x64）：
+
+| 类别 | 文件 | 体积 | 为什么不能嵌 |
+| --- | --- | --- | --- |
+| LibreOffice 引擎 | 1 | 188.2 MB | 外部二进制，由子进程执行 |
+| 锚点包（286 个） | 4512 | 74.3 MB | profile 按包名用 `resolve.paths()` 定位，虚拟根下返回空 |
+| 其它（闭包/原生/整包复制） | 707 | 4.9 MB | 子进程按真实路径 import；原生模块要 dlopen |
+
+锚点包里 `lib/*.js` 约 43.4 MB —— 这部分理论上是已 bundle 的重复，但要让它们离开磁盘，得先让 `packageDirFromAnchor` 能在虚拟根上工作，属于会动到插件加载核心的改造，暂不尝试。
+
 以下四类永久留在磁盘（`DISK_ONLY`）：
 1. **HTTP 静态资源与 `lib/client*.js`**：`createReadStream` 读不到 `B:\~BUN` 虚拟路径；
 2. **子进程脚本**：需真实文件路径供运行时加载；

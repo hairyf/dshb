@@ -115,9 +115,18 @@ if (import.meta.main) {
     // 不能用 bytecode（Bun 1.4.5 / 1.4.6 实测）：
     // 字节码编译器不支持顶层 await，报
     //   '"await" can only be used inside an "async" function'
-    // 而入口链路上到处是 TLA——index.ts 的 `await runCli()`、
-    // 上游 dsh/lib/bin.js 的 `if (entry === import.meta.url) await runCli()`。
-    // 官方文档说大应用能快 2-4 倍，但改不动上游，只能放弃。
+    // 官方文档说大应用能快 2-4 倍，所以专门查过到底有多少处 TLA——只有两处：
+    //   dsh/lib/bin.js           `if (import.meta.main) { … await runCli() … }`
+    //   dsh/lib/bin-W6I3O0EG.js  `if (import.meta.main) await runCli();`
+    // （外加我们自己的 index.ts）。这两处都在 `import.meta.main` 分支里，
+    // 被打包成依赖时该值恒为 false，是死代码。
+    //
+    // 试着把它们整块删掉后重新构建：字节码仍然报
+    //   `BuildMessage: Failed to generate bytecode`，
+    // 产出的 exe 反而涨到 174 MB 且启动即报
+    //   `SyntaxError: import.meta is only valid inside modules`
+    // —— 删块破坏了模块形态。也就是说要真正启用字节码，得改写 CLI 分发核心并
+    // 反复试错，属于「大范围特殊化」，与本项目的薄垫片层原则冲突，因此不做。
     // 不用 compile.trim：它与 BUN_BE_BUN 不兼容，且保留所需功能后体积反而更大。
     // 实测（Bun 1.4.6 canary）：
     //   trim: true                    106.2 MB，但 BUN_BE_BUN 报 exit 70
