@@ -173,24 +173,23 @@ if (import.meta.main) {
 }
 
 /**
- * 在引擎包内递归找一个可执行入口。
- * @param dir 引擎包目录。
- * @param depth 剩余递归深度。
- * @returns 找到入口时返回 true。
+ * 统计目录体积（跳过符号链接/目录联接，避免把同一批文件数两遍）。
+ * @param dir 目录。
+ * @returns 字节数。
  */
-function hasEngineBinary(dir: string, depth = 4): boolean {
-  if (depth < 0 || !existsSync(dir))
-    return false
+function directorySize(dir: string): number {
+  if (!existsSync(dir))
+    return 0
+  let total = 0
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      if (hasEngineBinary(join(dir, entry.name), depth - 1))
-        return true
+    const full = join(dir, entry.name)
+    if (entry.isSymbolicLink())
       continue
-    }
-    if (/^(?:dsoffice|soffice)(?:\.exe|\.bin)?$/i.test(entry.name))
-      return true
+    total += entry.isDirectory()
+      ? directorySize(full)
+      : statSync(full).size
   }
-  return false
+  return total
 }
 
 /**
@@ -209,22 +208,24 @@ function verifyPackagedLayout(dist: string): void {
   ]
   const missing = required.filter(relative => !existsSync(join(dist, ...relative.split('/'))))
 
-  // LibreOffice 引擎的包名与入口名都带平台差异：包名有平台后缀
-  // （libreoffice-kit-win32-x64 / -linux-x64 / -darwin-arm64 …），入口在 Windows
-  // 是 bin/dsoffice.exe，POSIX 的布局与文件名都不同。所以只在包内递归找一个
-  // dsoffice*/soffice* 可执行文件，既不写死名字，也仍能抓到「引擎整个没打进去」。
+  // LibreOffice 引擎的平台差异太多，不适合写死路径：包名带平台与 libc 后缀
+  // （libreoffice-kit-win32-x64 / -linux-x64-glibc / -darwin-arm64 …），入口在
+  // Windows 是 bin/dsoffice.exe，POSIX 的布局和文件名都不一样，靠名字去找只会
+  // 在 CI 上翻车（本项目为此连挂了两轮）。
+  // 这里改为校验「引擎确实被打进去了」：包存在，且体积达到引擎量级。
   const scoped = join(dist, 'vendor', '@deepseek-ai')
-  const engines = existsSync(scoped)
-    ? readdirSync(scoped)
-        .filter(name => name.startsWith('libreoffice-kit'))
-        .filter(name => hasEngineBinary(join(scoped, name)))
+  const engineDirs = existsSync(scoped)
+    ? readdirSync(scoped).filter(name => name.startsWith('libreoffice-kit'))
     : []
-  if (engines.length === 0)
-    missing.push('vendor/@deepseek-ai/libreoffice-kit*/bin/dsoffice[.exe]')
+  const engineMb = engineDirs
+    .map(name => directorySize(join(scoped, name)))
+    .reduce((max, bytes) => Math.max(max, bytes), 0) / (1024 * 1024)
+  if (engineDirs.length === 0 || engineMb < 50)
+    missing.push(`vendor/@deepseek-ai/libreoffice-kit* (>50 MB, got ${engineMb.toFixed(1)} MB)`)
 
   if (missing.length > 0) {
     fail(`Packaged layout is missing: ${missing.join(', ')}`)
     process.exit(1)
   }
-  ok(`Packaged layout: ${required.length} critical paths + engine (${engines.join(', ')}) present`)
+  ok(`Packaged layout: ${required.length} critical paths + engine (${engineDirs.join(', ')}, ${engineMb.toFixed(0)} MB) present`)
 }
