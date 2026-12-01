@@ -5,11 +5,11 @@
 //
 // 需要先 bun run build 产出平台包。没有产物时**默认失败**——静默跳过等于
 // 让 CI 空跑一遍还以为测过了。确实只想跑单元测试时设 DSHB_SKIP_E2E=1。
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 
 const ROOT = join(import.meta.dir, '..')
 const LAUNCHER = join(ROOT, 'bin', 'dshb.mjs')
@@ -31,7 +31,7 @@ const SKIP = process.env.DSHB_SKIP_E2E === '1'
  * 所以这里检测到标签就复制一份到系统临时目录（那里没有标签）再测，
  * 复制的内容与发布包完全一致。CI 上检测不到标签，走直连路径。
  */
-function prepareLayout(): { launcher: string, home?: string } {
+function prepareLayout(): { launcher: string, home?: string, cleanup?: () => void } {
   const override = process.env.DSHB_E2E_LAUNCHER
   if (override !== undefined)
     return { launcher: override, home: process.env.DSHB_E2E_HOME }
@@ -50,6 +50,15 @@ function prepareLayout(): { launcher: string, home?: string } {
   if (!acl.includes('Mandatory Label'))
     return { launcher: LAUNCHER, home: process.env.DSHB_E2E_HOME }
 
+  // 先清掉历史遗留的 staging 目录。
+  //
+  // 每次 e2e 都要把整套 dist（几百 MB、上万文件）复制一份，进程被 Ctrl-C 或超时
+  // 杀掉时清理逻辑跑不到，就会一直堆在临时目录里：实测攒到过 102 份、45 GB，
+  // 直接把磁盘拖慢到整套测试从 25 秒变成 6 分钟。所以每次开始先按前缀全量清扫。
+  for (const entry of readdirSync(tmpdir())) {
+    if (entry.startsWith('dshb-e2e-'))
+      rmSync(join(tmpdir(), entry), { recursive: true, force: true })
+  }
   const staging = join(tmpdir(), `dshb-e2e-${process.pid}`)
   rmSync(staging, { recursive: true, force: true })
   mkdirSync(join(staging, 'node_modules', '@dshb'), { recursive: true })
@@ -58,11 +67,23 @@ function prepareLayout(): { launcher: string, home?: string } {
   return {
     launcher: join(staging, 'bin', 'dshb.mjs'),
     home: join(staging, 'home'),
+    // 正常结束时也要把这几百 MB 删掉：只靠下次启动时清扫的话，
+    // 跑完一次测试磁盘上就一直躺着一份完整副本。
+    // 子进程可能还握着手柄（Windows 会报 EPERM），删不掉不算测试失败——
+    // 下次运行开头的前缀清扫会兜底。
+    cleanup: () => {
+      try {
+        rmSync(staging, { recursive: true, force: true })
+      }
+      catch {}
+    },
   }
 }
 
 const LAYOUT = prepareLayout()
 const LAUNCHER_UNDER_TEST = LAYOUT.launcher
+
+afterAll(() => LAYOUT.cleanup?.())
 
 if (!PACKAGED && !SKIP) {
   throw new Error(
