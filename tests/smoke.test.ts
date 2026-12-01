@@ -8,9 +8,8 @@ import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES, VIRTUAL_MODULES } from '../preload/
 import { inlinePackageManifest } from '../preload/utils/manifest.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
 import { escapeRegExp, findFunctionRange, replaceFunction } from '../preload/utils/source.ts'
-import { ARTIFACT_SUFFIXES, EMBED_STAGE_DIR, ENGINE_PACKAGE, FULL_COPY, isNeverEmbed, keep, keepPackage, NEVER_EMBED_PREFIXES, SCOPED_DIR, SCOPED_PREFIX, skipPackage } from '../scripts/assets.gen.ts'
+import { ARTIFACT_SUFFIXES, isNeverEmbed, keep, NEVER_EMBED_PREFIXES, SCOPED_DIR, SCOPED_PREFIX } from '../scripts/assets.gen.ts'
 import { directorySize, median } from '../scripts/benchmark.ts'
-import { PLATFORM_TARGETS } from '../scripts/platforms.ts'
 
 const scratch = mkdtempSync(join(tmpdir(), 'dshb-test-'))
 afterAll(() => rmSync(scratch, { recursive: true, force: true }))
@@ -145,11 +144,11 @@ describe('asset pruning', () => {
 
   test('整包复制只剔运行期加载不到的产物', () => {
     for (const suffix of ARTIFACT_SUFFIXES) {
-      expect(keep(['lib', `index.js${suffix}`], true)).toBe(false)
+      expect(keep(['lib', `index.js${suffix}`])).toBe(false)
     }
-    expect(keep(['lib', 'index.js'], true)).toBe(true)
-    expect(keep(['README.md'], true)).toBe(true)
-    expect(keep(['docs', 'guide', 'x.md'], true)).toBe(true)
+    expect(keep(['lib', 'index.js'])).toBe(true)
+    expect(keep(['README.md'])).toBe(true)
+    expect(keep(['docs', 'guide', 'x.md'])).toBe(true)
     // 嵌套 node_modules 两边都不留：npm/bun 打包会丢掉它，留着只会让
     // dist 与 tarball 不一致（本地跑通、发布缺件）。
     expect(keep([
@@ -157,102 +156,60 @@ describe('asset pruning', () => {
       'ajv',
       'lib',
       'index.js',
-    ], true)).toBe(false)
-    expect(keep(['lib', 'index.js'], true)).toBe(true)
+    ])).toBe(false)
+    expect(keep(['lib', 'index.js'])).toBe(true)
   })
 
-  test('保留运行期资源，丢弃源码', () => {
-    expect(keep(['package.json'], false)).toBe(true)
-    expect(keep(['cordis.patch.yml'], false)).toBe(true)
-    expect(keep(['lib', 'client.js'], false)).toBe(true)
-    expect(keep(['lib', 'client.pdf.js'], false)).toBe(true)
-    expect(keep(['locale', 'en.json'], false)).toBe(true)
-    expect(keep(['dist', 'assets', 'index.js'], false)).toBe(true)
-    expect(keep(['src', 'index.ts'], false)).toBe(false)
-    expect(keep(['lib', 'index.js'], false)).toBe(false)
-    expect(keep(['lib', 'index.js.map'], false)).toBe(false)
-    expect(keep(['README.i18n.yaml'], false)).toBe(false)
-    expect(keep(['LICENSE'], false)).toBe(false)
-  })
-
-  test('只保留运行期会读的 Markdown', () => {
-    // 技能正文与 inspector 的 issue 说明会被真实读取
-    expect(keep(['assets', 'office', 'SKILL.md'], false)).toBe(true)
-    expect(keep(['skills', 'dsh-doc', 'SKILL.md'], false)).toBe(true)
+  test('整包复制只剔运行期加载不到的产物', () => {
+    for (const suffix of ARTIFACT_SUFFIXES) {
+      expect(keep(['lib', `index.js${suffix}`])).toBe(false)
+    }
+    // 嵌套 node_modules 两边都不留：npm/bun 打包会丢掉它，留着只会让
+    // dist 与 tarball 不一致（本地跑通、发布缺件）。
     expect(keep([
+      'node_modules',
+      'ajv',
       'lib',
-      'devtools',
-      'models',
-      'issues_manager',
-      'descriptions',
-      'arInsecureContext.md',
-    ], false)).toBe(true)
-    // 包根的 README 保留：dsh-doc 技能的第一步就是读它。
-    expect(keep(['README.md'], false)).toBe(true)
-    expect(keep(['README.zh.md'], false)).toBe(true)
-    // 目录里的文档仍然剔除。
-    expect(keep(['doc', 'usage.md'], false)).toBe(false)
-    expect(keep(['docs', 'user', 'index.md'], false)).toBe(true)
-    // 整包复制走同一套规则
-    expect(keep(['assets', 'office', 'SKILL.md'], true)).toBe(true)
-    expect(keep(['README.md'], true)).toBe(true)
+      'index.js',
+    ])).toBe(false)
+    // 源码与测试目录同样不进分发。
+    expect(keep(['src', 'index.ts'])).toBe(false)
+    expect(keep(['tests', 'a.js'])).toBe(false)
+    expect(keep(['vendor', 'x.h'])).toBe(false)
+    // koffi 的入口在 src/koffi/ 下，是唯一例外。
+    expect(keep(['src', 'koffi', 'koffi.cjs'])).toBe(true)
   })
 
-  test('整包复制的包不受扩展名限制', () => {
-    expect(keep(['bin', 'dsoffice.exe'], true)).toBe(true)
-    expect(keep(['program', 'libfoo.dll'], true)).toBe(true)
-  })
-
-  test('只保留当前平台的引擎包', () => {
-    // 名字来自 platform 表：Linux 的引擎包带 libc 后缀，拼不出来。
-    const target = PLATFORM_TARGETS.find(
-      (entry: { os: string, cpu: string }) => entry.os === process.platform && entry.cpu === process.arch,
-    )
-    expect(target).toBeDefined()
-    const expected = target?.engine.replace(/^@deepseek-ai\//, '') ?? ''
-    expect(expected).not.toBe('')
-    expect(ENGINE_PACKAGE).toBe(expected)
-    expect(FULL_COPY.has(ENGINE_PACKAGE)).toBe(true)
-    expect(skipPackage(ENGINE_PACKAGE)).toBe(false)
-    expect(skipPackage('libreoffice-kit-wasm')).toBe(true)
-    expect(skipPackage('dsh-session')).toBe(false)
-  })
-
-  test('只剩清单的包整包剔除，锚点包例外', () => {
-    // 非锚点包：只剩清单没有意义（宿主 JS 已在 exe 内）。
-    expect(keepPackage('some-unrelated-plugin', ['package.json'])).toBe(false)
-    // 锚点包（dsh + bundle + bundle 引用的插件）必须保留：
-    // profile 按包名解析它们，缺了 lib 就报 "cannot resolve profile bundle"。
-    expect(keepPackage('dsh', ['package.json'])).toBe(true)
-    expect(keepPackage('dsh-base', ['package.json'])).toBe(true)
-    expect(keepPackage('dsh-session', ['package.json'])).toBe(true)
-    // 空文件列表一律剔除，锚点也不例外。
-    expect(keepPackage('dsh-session', [])).toBe(false)
-    expect(keepPackage('dsh-session', ['package.json', 'cordis.patch.yml'])).toBe(true)
-  })
-
-  test('嵌入暂存目录的最后一段是 node_modules', () => {
-    // compile.assets 只取路径最后一段，嵌入后落在 <exe 目录>/<最后一段>；
-    // package-relative-url 垫片的第 2 级正是按 <exe 目录>/node_modules/<pkg>/ 拼。
-    // 两边一旦不一致，嵌入的文件就再也找不到（读取静默失败）。
-    expect(EMBED_STAGE_DIR.split(/[\\/]/).pop()).toBe('node_modules')
-  })
-
-  test('resources/ 整目录保留，扩展名不进白名单也要留', () => {
-    // dsh-session-persistence-sqlite 用
-    //   new URL(`../resources/sql/${name}.sql`, import.meta.url)
-    // 读建表语句；.sql 不在 KEPT_EXTENSIONS 里，漏掉就会在插件启动时
-    // 抛「SQL file ... cannot be read」。assets/ 与 skills/ 同理。
-    expect(keep([
-      'resources',
-      'sql',
-      'derived',
-      'create-registry.sql',
-    ], false)).toBe(true)
-    expect(keep(['resources', 'anything.bin'], false)).toBe(true)
-    expect(keep(['assets', 'diagnose.ps1'], false)).toBe(true)
-    // 对照：普通包里的 .sql 仍然剔除，避免把构建脚本带进分发。
-    expect(keep(['scripts', 'seed.sql'], false)).toBe(false)
+  test('其余内容一律保留：文档、README、资源、清单', () => {
+    // 这些以前按扩展名挑过，结果 docs / README / devtools 各被剪飞一次，
+    // 构建与测试都是绿的。现在只认「运行期能不能加载」这一条。
+    for (const path of [
+      ['package.json'],
+      ['cordis.patch.yml'],
+      ['README.md'],
+      ['README.zh.md'],
+      ['README.i18n.yaml'],
+      ['LICENSE'],
+      ['docs', 'user', 'index.md'],
+      ['doc', 'usage.md'],
+      ['skills', 'dsh-doc', 'SKILL.md'],
+      ['assets', 'office', 'SKILL.md'],
+      ['assets', 'diagnose.ps1'],
+      [
+        'resources',
+        'sql',
+        'derived',
+        'create-registry.sql',
+      ],
+      ['lib', 'client.js'],
+      ['lib', 'client.pdf.js'],
+      ['lib', 'devtools', 'chunks', 'x.js'],
+      ['locale', 'en.json'],
+      ['dist', 'assets', 'index.js'],
+      ['bin', 'dsoffice.exe'],
+      ['program', 'libfoo.dll'],
+    ])
+      expect(keep(path)).toBe(true)
   })
 })
 

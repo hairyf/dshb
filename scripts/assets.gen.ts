@@ -52,17 +52,6 @@ export function isNeverEmbed(name: string): boolean {
   return NEVER_EMBED_PREFIXES.some(prefix => name.startsWith(prefix))
 }
 
-/** 永远不进分发的目录。 */
-const SKIPPED_DIRS = new Set([
-  'src',
-  'tests',
-  'test',
-  'docs',
-  'sources',
-  'node_modules',
-  '.git',
-])
-
 /**
  * 其它平台的预编译产物目录：`prebuilds/<platform>-<arch>/`。
  * 上游按 `prebuilds/${process.platform}-${process.arch}/` 只加载本机那一份，
@@ -70,33 +59,6 @@ const SKIPPED_DIRS = new Set([
  */
 /** 平台目录名，例如 win32-x64 / darwin-arm64。 */
 const PLATFORM_DIR = /^(?:win32|darwin|linux)-(?:x64|arm64|ia32|arm)$/
-
-/** 运行期会被读取的文件类型（整包复制的包不受此限制）。 */
-const KEPT_EXTENSIONS = new Set([
-  '.json',
-  '.yml',
-  '.yaml',
-  '.svg',
-  '.png',
-  '.ico',
-  // 前端引导页与品牌图：由 /plugins/<pkg>/assets/* 路由流式返回。
-  '.webp',
-  '.avif',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.css',
-  '.woff',
-  '.woff2',
-  '.wasm',
-  // Worker 入口脚本：上游用 new URL('./worker.cjs', import.meta.url) 交给
-  // Worker 线程加载，必须作为真实文件存在（宿主的 lib/*.js 已打进 exe，
-  // 但 worker.cjs 是独立入口，不参与打包）。
-  '.cjs',
-])
-
-/** 纯文档文件：运行期不会读，留着只会让包看起来「有内容」。 */
-const DOC_FILE = /^(?:README|LICENSE|NOTICE|CHANGELOG|AGENTS|CLAUDE)(?:\..*)?$/i
 
 /**
  * 运行期真的会被读取的 Markdown：技能正文（SKILL.md），以及 inspector
@@ -107,7 +69,6 @@ const DOC_FILE = /^(?:README|LICENSE|NOTICE|CHANGELOG|AGENTS|CLAUDE)(?:\..*)?$/i
 // references/*.md 是 dsh-creation-recommendations 用 import.meta.resolve 定位的
 // UI 参考文档（main-page.md / session-tab.md / sidebar-entry.md / sidebar-right.md），
 // 属于运行期资源而不是包文档。漏掉它们会让创建推荐面板读不到提示词。
-const RUNTIME_MARKDOWN = /(?:^|[\\/])(?:SKILL\.md|descriptions[\\/][^\\/]*\.md|references[\\/][^\\/]*\.md)$/i
 
 /**
  * 按路径读取的资源目录：包里的 skills/ 与 assets/ 存放提示词、技能正文与脚手架模板，
@@ -119,30 +80,20 @@ const RUNTIME_MARKDOWN = /(?:^|[\\/])(?:SKILL\.md|descriptions[\\/][^\\/]*\.md|r
 //   new URL(`../resources/sql/${name}.sql`, import.meta.url)
 // 读出来交给 SQLite。文件名不固定且扩展名不在白名单里，必须整目录保留，
 // 否则插件启动时就抛「SQL file ... cannot be read」。
-const RUNTIME_RESOURCE_DIRS = /(?:^|[\\/])(?:skills|assets|resources)[\\/]/i
-
-/**
- * 技能模板目录里的任意文件都要留：dsh-doc 技能把 templates/ 整个复制给用户当脚手架，
- * 里面有 index.js、preview.svg、DETAIL.md 等，扩展名不在白名单里。
- */
-const RUNTIME_TEMPLATE_DIRS = /(?:^|[\\/])templates[\\/]/i
 
 /**
  * 当前平台的原生引擎包名；其它平台的引擎不随本次构建分发。
  *
  * 必须查 PLATFORM_TARGETS，不能靠 `libreoffice-kit-<os>-<arch>` 拼：Linux 的
  * 实际包名带 libc 后缀（`libreoffice-kit-linux-x64-glibc`），拼出来的名字在
- * node_modules 里不存在，引擎于是永远进不了 FULL_COPY，被打成几百 KB 的壳——
- * 发布出去的 Linux 包里没有可用的 Office 引擎，而构建和测试都是绿的。
- * 这个坑是构建末尾的关键路径校验在 CI 上抓到的。
+ * node_modules 里不存在，引擎于是被当成普通包、打成几百 KB 的壳——发布出去的
+ * Linux 包里没有可用的 Office 引擎，而构建和测试都是绿的。这个坑是构建末尾的
+ * 关键路径校验在 CI 上抓到的。
  */
 export const ENGINE_PACKAGE = PLATFORM_TARGETS.find(
   target => target.os === process.platform && target.cpu === process.arch,
 )?.engine.replace(/^@deepseek-ai\//, '')
 ?? `libreoffice-kit-${process.platform}-${process.arch}`
-
-/** 需要整包复制的包：引擎目录里是 exe/dll/字体，扩展名过滤会把它们全剪掉。 */
-export const FULL_COPY: ReadonlySet<string> = new Set(['libreoffice-kit', ENGINE_PACKAGE])
 
 /**
  * 安装锚点包：dsh 自身、全部 bundle，以及 bundle patch 引用的插件。
@@ -182,14 +133,6 @@ export const NATIVE_LAZY_PACKAGES: ReadonlySet<string> = new Set([
  * dsh-sandbox-windows-acl 还带 assets/（ACL 诊断技能），它用 import.meta.url
  * 定位资源目录，嵌入后路径会变成虚拟根，所以整包留在磁盘。
  */
-const KEEP_LIB_JS = new Set([
-  'dsh-sandbox-windows-acl',
-  'dsh-ptc-runtime-node',
-  // dsh-subprocess-local 的 runner 以 [bun, lib/runner.js] 启动，
-  // 且 spawnRunnerInvocation() 用 import.meta.resolve 定位它——编译产物里解析不到，
-  // 必须让这个包的真实文件留在磁盘上。
-  'dsh-subprocess-local',
-])
 
 /**
  * 前端按 HTTP 路由读取静态资源的包。
@@ -199,10 +142,6 @@ const KEEP_LIB_JS = new Set([
  * createReadStream 读不到 B:/~BUN 里的嵌入资产，createRequire 也只认真实 node_modules。
  * 所以带 assets/ 的前端包必须整包留在磁盘上，否则 /plugins/<pkg>/assets/* 一律 404。
  */
-const HTTP_ASSET_PACKAGES = new Set([
-  'dsh-client-ui-settings-account',
-  'dsh-client-ui-brand-official',
-])
 
 /**
  * 必须留在磁盘上的包：它们要么由真实子进程按磁盘路径启动（PTC worker、沙箱
@@ -228,17 +167,6 @@ const HTTP_ASSET_PACKAGES = new Set([
  * 所以「用 resolve 定位资源」和「被当作脚本启动」这两类必须进本集合；
  * 只是 require 模块的包可以放心嵌入。
  */
-export const DISK_ONLY: ReadonlySet<string> = new Set([
-  ...FULL_COPY,
-  ...KEEP_LIB_JS,
-  ...HTTP_ASSET_PACKAGES,
-  // 锚点包需要真实目录（profile 按包名解析 bundle），但不需要 lib/：
-  // 这些模块已经 bundle 进 exe。只保留 package.json、cordis.patch.yml、
-  // locale/assets，以及浏览器要下载的 lib/client*.js（HTTP 路由按真实路径
-  // 流式返回）。早期这项优化栽在 vendor 命名上——解析链断掉导致客户端模块
-  // 清单为空——现在二进制启动时会建 node_modules 联接，前提已经成立。
-  ...ANCHOR_PACKAGES,
-])
 
 /** 项目根目录。 */
 const ROOT = join(import.meta.dir, '..')
@@ -311,18 +239,13 @@ const SUBPROCESS_ENTRIES = [
 
 /**
  * 判断一个文件是否要复制。
+ *
+ * 规则只剩三类：非本平台的 prebuilds 不要、嵌套 node_modules 不要、源码与测试
+ * 不要。其余一律保留——以前还按扩展名白名单挑过，结果 docs / README / devtools
+ * 各被剪飞一次，且构建与测试都是绿的。
  * @param parts 相对包目录的路径分段。
- * @param fullCopy 该包是否整包复制。
- * @param keepLibJs 该包的 lib/*.js 是否要作为子进程脚本保留。
  */
-export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = false): boolean {
-  // 包根目录的 README 一律保留。
-  //
-  // dsh-doc 技能的查找顺序是「先读这个包的 README.md，再读 src/ 下的实现文件」，
-  // 所以 README 是它认知一个包的第一手材料。这里只放行包根下的 README（含
-  // README.zh.md 这类带语言后缀的版本），目录里的其它 Markdown 仍按文档过滤。
-  if (parts.length === 1 && /^README(?:\.[\w-]+)?\.md$/i.test(parts[0] ?? ''))
-    return true
+export function keep(parts: readonly string[]): boolean {
   // 只保留本平台的预编译产物，其它平台的目录整目录跳过。
   //
   // parts 已经按分隔符拆开，所以这里要找的是「prebuilds 之后的那一段」，
@@ -345,80 +268,20 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
   // 不一致，不如两边都没有。
   if (parts.includes('node_modules'))
     return false
-  // 文档目录整棵保留。
-  //
-  // 官方 npm 布局规定文档在 <DSH_INSTALL_DIR>/docs/...，而 DSH_INSTALL_DIR 就是
-  // @deepseek-ai/dsh 这个包目录；dsh-doc 技能照着这条路径找资料。文档必须留在
-  // 磁盘上：AI 常用的 pwsh / bash / grep 都是真实进程，读不到 exe 里的虚拟文件，
-  // 只有进程内的 read 工具读得到。所以 docs/ 不进嵌入，也不做裁剪。
-  if (parts[0] === 'docs')
-    return true
-  // 整包复制优先：闭包里的包要能被真实 import。
-  if (fullCopy) {
-    const name = parts[parts.length - 1] ?? ''
-    // 只剔运行期绝不可能加载的产物；Markdown 一律保留——文档被漏掉时功能是
-    // 静默消失的，而它们加起来只有几 MB。
-    if (ARTIFACT_SUFFIXES.some(suffix => name.toLowerCase().endsWith(suffix)))
-      return false
-    // koffi 的入口就在 src/koffi/ 下，那个目录必须留；
-    // 其余 src / vendor / sources 只放源码与测试，运行期读不到。
-    const inKoffiEntry = parts[0] === 'src' && parts[1] === 'koffi'
-      && (name.endsWith('.cjs') || name.endsWith('.js'))
-    if (inKoffiEntry)
-      return true
-    // 技能模板目录要整目录保留（脚手架会被原样复制给用户）。
-    if (RUNTIME_TEMPLATE_DIRS.test(parts.join('/')))
-      return true
-    if (parts.some(part => SOURCE_DIRS.has(part)))
-      return false
-    return !SOURCE_FILE.test(name)
-  }
-  // 技能模板目录整目录保留，要放在 SKIPPED_DIRS 之前：
-  // 模板里的 docs/ 是给用户看的说明，不是包自身的文档。
-  if (RUNTIME_TEMPLATE_DIRS.test(parts.join('/')))
-    return true
-  if (parts.some(part => SKIPPED_DIRS.has(part)))
-    return false
   const name = parts[parts.length - 1] ?? ''
-  if (/\.(?:map|d\.ts|tsbuildinfo)$/i.test(name))
+  // 只剔运行期绝不可能加载的产物。其余内容一律保留：文档、README、模板、资源
+  // 被漏掉时功能是静默消失的，而它们加起来只有几 MB。
+  if (ARTIFACT_SUFFIXES.some(suffix => name.toLowerCase().endsWith(suffix)))
     return false
-  // 只剔除纯文档；SKILL.md / descriptions/*.md 这类被运行期读取的保留。
-  if (DOC_FILE.test(name) && !RUNTIME_MARKDOWN.test(parts.join('/')))
-    return false
-  if (keepLibJs && parts[0] === 'lib' && name.endsWith('.js'))
+  // koffi 的入口就在 src/koffi/ 下，那个目录必须留；
+  // 其余 src / tests / sources 只放源码与测试，运行期读不到。
+  if (parts[0] === 'src' && parts[1] === 'koffi'
+    && (name.endsWith('.cjs') || name.endsWith('.js'))) {
     return true
-  // 技能包按路径读取 assets/ 下的脚本（例如 ACL 诊断技能的 .ps1），
-  // 它们不是 KEPT_EXTENSIONS 里的类型，但运行期会 readFileSync。
-  if (parts[0] === 'assets')
-    return true
-  // resources/ 与 assets/ 同理：包把运行期按路径读的数据放在这里，
-  // 文件名与扩展名都不固定（sqlite 存的是 resources/sql/*.sql）。
-  if (RUNTIME_RESOURCE_DIRS.test(parts.join('/')))
-    return true
-  // 技能模板目录整目录保留：dsh-doc 技能把 templates/ 原样复制成用户脚手架，
-  // 里面有 index.js / preview.svg / DETAIL.md 等不在白名单里的扩展名。
-  if (RUNTIME_TEMPLATE_DIRS.test(parts.join('/')))
-    return true
-  if (name === 'package.json')
-    return true
-  if (parts.includes('dist'))
-    return true
-  if (name === 'cordis.patch.yml')
-    return true
-  if (/^client.*\.js$/.test(name))
-    return true
-  // devtools 整个目录都通过 HTTP 发给浏览器（inspector 的开发者工具 UI）：
-  // 里面的 chunks/*.js、entrypoints/*/*.js 有 20 MB 左右，按名字判断会全部误剪，
-  // 结果是面板能打开、内部资源全 404。所以按目录整体放行。
-  if (parts[0] === 'lib' && parts[1] === 'devtools')
-    return true
-  // Markdown 只放行运行期会读的那几种，其余（README/CHANGELOG/doc）不进分发。
-  if (/\.md$/i.test(name)) {
-    const path = parts.join('/')
-    return RUNTIME_MARKDOWN.test(path) || RUNTIME_RESOURCE_DIRS.test(path)
   }
-  const dot = name.lastIndexOf('.')
-  return dot !== -1 && KEPT_EXTENSIONS.has(name.slice(dot).toLowerCase())
+  if (parts.some(part => SOURCE_DIRS.has(part)))
+    return false
+  return !SOURCE_FILE.test(name)
 }
 
 /** 非当前平台的引擎包直接跳过。 */
@@ -470,7 +333,7 @@ export function stageEmbeddable(
 }
 
 /** 递归收集一个包里要复制的文件（相对路径，`/` 分隔）。 */
-function collect(packageDir: string, fullCopy: boolean, keepLibJs: boolean): string[] {
+function collect(packageDir: string): string[] {
   const kept: string[] = []
   const stack = [packageDir]
   while (stack.length > 0) {
@@ -481,7 +344,7 @@ function collect(packageDir: string, fullCopy: boolean, keepLibJs: boolean): str
       continue
     }
     const parts = relative(packageDir, current).split(sep)
-    if (keep(parts, fullCopy, keepLibJs))
+    if (keep(parts))
       kept.push(parts.join('/'))
   }
   return kept
@@ -518,10 +381,9 @@ if (import.meta.main) {
       continue
     }
     const qualified = SCOPED_PREFIX + entry.name
-    const inClosure = closure.has(qualified)
     // 作用域包一律整包复制：只剔 .map / .d.ts / .tsbuildinfo / .pdb 这类
     // 运行期绝不可能加载的产物，不再按扩展名白名单挑拣。
-    const kept = collect(packageDir, true, KEEP_LIB_JS.has(entry.name) || inClosure)
+    const kept = collect(packageDir)
     if (!keepPackage(entry.name, kept)) {
       skipped += 1
       continue
@@ -558,7 +420,7 @@ if (import.meta.main) {
     if (!existsSync(join(packageDir, 'package.json')))
       continue
     const skip = UNUSED_SUBPATHS[name] ?? []
-    const kept = collect(packageDir, true, false)
+    const kept = collect(packageDir)
       .filter(relativePath => !skip.some(prefix => relativePath.startsWith(prefix)))
     keptPackages.set(name, kept)
     for (const relativePath of kept) {
@@ -705,12 +567,6 @@ export function diskOnlyPackages(rootDir: string, closure?: ReadonlySet<string>)
       if (isNeverEmbed(qualified) && existsSync(join(rootDir, name, scoped, 'package.json')))
         names.add(qualified)
     }
-  }
-  for (const name of DISK_ONLY) {
-    // 裸包在 node_modules 顶层，加了作用域前缀就找不到；作用域短名才需要补。
-    names.add(existsSync(join(rootDir, name, 'package.json'))
-      ? name
-      : SCOPED_PREFIX + name)
   }
   // 闭包里的包全部落盘：子进程按真实路径解析 import。闭包同时含作用域包与裸包。
   for (const name of closure ?? subprocessClosure(rootDir))
