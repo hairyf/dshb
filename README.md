@@ -239,6 +239,8 @@ bumpp.config.ts             版本发布配置
 * 因依赖 LibreOffice、sharp、node-pty、koffi 等原生模块，必须在六大平台（`linux`/`win32`/`darwin` × `x64`/`arm64`）原生构建（不支持 musl）。
 * **发布顺序**：必须先发布 6 个 `@dshb/<slug>` 平台包，再发布主包 `@dshb/dsh`，确保 `optionalDependencies` 正常解析。
 * **主包不含二进制**：`@dshb/dsh` 只发布 `bin/dshb.mjs`，平台包只发布 `dist/`（不声明 `bin`）。仓库内用 `workspace:*` 引用，发布时由 npm 替换为实际版本号。
+* **引擎包名必须查表**：`libreoffice-kit-<os>-<arch>` 这种拼法在 Linux 上不成立——实际包名是 `libreoffice-kit-linux-x64-glibc`。拼错时引擎进不了 `FULL_COPY`、被打成 0.5 MB 的壳，发布包缺失可用引擎，而构建与测试全绿。现从 `PLATFORM_TARGETS`（发布脚本用的同一张表）取，并由构建末尾的成品校验兜底：引擎包不存在或小于 50 MB 直接中断。
+* **成品校验**：`bun run build` 收尾会检查文档、`@deepseek-ai/dsh/package.json`、`node-pty` 原生模块与引擎是否都在交付目录里。这些文件缺失时运行时只会静默降级，所以放在这里大声失败。
 
 </details>
 
