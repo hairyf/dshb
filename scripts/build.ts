@@ -205,6 +205,9 @@ function verifyPackagedLayout(dist: string): void {
     process.platform === 'win32'
       ? 'vendor/node-pty/prebuilds/win32-x64/conpty.node'
       : `vendor/node-pty/prebuilds/${process.platform}-${process.arch}/pty.node`,
+    // inspector 的开发者工具界面：整棵目录都由 HTTP 发出，少一个 chunk 面板就打不开。
+    // 曾经按文件名裁 lib/*.js 时把这里 20 MB 的 chunks 全剪掉了，页面照常、资源全 404。
+    'vendor/@deepseek-ai/dsh-experimental-inspector/lib/devtools/entrypoints',
   ]
   const missing = required.filter(relative => !existsSync(join(dist, ...relative.split('/'))))
 
