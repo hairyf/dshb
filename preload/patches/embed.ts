@@ -141,28 +141,13 @@ const TARGETS: readonly EmbedTarget[] = [
     name: 'node-pty',
     filter: /node-pty[\\/]lib[\\/]utils\.js$/,
     binary: () => resolveFile(`node-pty/prebuilds/${PLATFORM}/conpty.node`) ?? resolveFile(`node-pty/prebuilds/${PLATFORM}/pty.node`),
-    companions: () => {
-      // conpty.dll 在 prebuilds/<platform>/conpty/ 子目录里，需要递归找。
-      const root = join(packageDir('node-pty') ?? '', 'prebuilds', PLATFORM)
-      const found: string[] = []
-      const stack = [root]
-      while (stack.length > 0) {
-        const current = stack.pop() as string
-        try {
-          for (const entry of readdirSync(current, { withFileTypes: true })) {
-            const path = join(current, entry.name)
-            if (entry.isDirectory())
-              stack.push(path)
-            else if (entry.name.endsWith('.dll'))
-              found.push(path)
-          }
-        }
-        catch {
-          // 目录不存在就算了。
-        }
-      }
-      return found
-    },
+    // 不复制伴生库。
+    //
+    // 早先 node-pty 被嵌进 exe 时，conpty.node 释放到临时目录，Windows 只能按
+    // PATH 找 conpty.dll，所以要在 exe 同目录放一份。现在 node-pty 整包落在
+    // vendor/ 里，.node 与 conpty/ 子目录相邻，系统按模块目录就能找到——根目录
+    // 那份是纯重复（实测删掉后 PTY 依旧正常）。
+    companions: () => [],
     render: code => renderNodePty(code),
   },
   {
