@@ -11,7 +11,7 @@
 
 上游 `dsh` 依赖 Node.js + pnpm 及 800 MB+ 的 `node_modules`。`dshb` 将其精简为一个可执行文件与一份磁盘资源目录：
 
-- **零环境依赖**：目标机器无需安装 Node、pnpm 或 Bun
+- **零环境依赖**：目标机器无需安装 Node 或 Bun（唯一例外：`dsh plugin` 安装插件与官方 CLI 一样需要 `pnpm` 在 PATH 上，或在 profile 里配置 `pnpmCommand`）
 - **服务性能更优**：启动速度、内存占用与并发吞吐均优于官方 Node 运行时（详见 [Benchmark](#benchmark)）
 
 ## Features
@@ -76,12 +76,12 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 472 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 500 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
 | `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS） | 129 MB |
-| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、源码、原生模块） | 325 MB |
+| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、源码、原生模块） | 354 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 > 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
@@ -111,12 +111,13 @@ dist\dsh.exe web --port 3080
 
 | 指标 | dshb | 官方 Node |
 | --- | --- | --- |
-| 冷启动 `--version` | 231 ms | **101 ms** |
-| 首次启动到 HTTP 200（含建 profile） | **3176 ms** | — |
-| 二次启动到 HTTP 200 | **1160 ms** | 2050 ms |
-| 空闲常驻内存 | **225 MB** | 295 MB |
-| 并发吞吐（200 并发） | **1554 req/s** | 1434 req/s |
-| 分发体积 | **472 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 冷启动 `--version` | 256 ms | **101 ms** |
+| 冷启动 `--help` | 251 ms | — |
+| 首次启动到 HTTP 200（含建 profile） | **4.9 s** | — |
+| 二次启动到 HTTP 200 | **1.4 s** | 2.1 s |
+| 空闲常驻内存 | **227 MB** | 295 MB |
+| 并发吞吐（200 并发） | **1540 req/s** | 1434 req/s |
+| 分发体积 | **500 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
 ### 冷启动耗时拆解
 
