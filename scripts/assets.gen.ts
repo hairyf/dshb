@@ -270,9 +270,6 @@ export const DISK_ONLY: ReadonlySet<string> = new Set([
   ...FULL_COPY,
   ...KEEP_LIB_JS,
   ...HTTP_ASSET_PACKAGES,
-  // 锚点包必须落盘（按包名解析要真实目录），但它们只是「壳」：
-  // package.json + cordis.patch.yml + locale/assets 足够，lib/*.js 已 bundle 进 exe。
-  ...ANCHOR_PACKAGES,
 ])
 
 /**
