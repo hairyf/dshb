@@ -91,9 +91,67 @@ function resolveRelative(filePath: string, pkgRoot: string, rel: string): string
     : tail
 }
 
+/**
+ * 受本补丁保护、会用相对 URL 读随包资源的包。
+ *
+ * 新增一个这样的包时，必须同时加进这里：checks.ts 会扫描源码，发现某个
+ * @deepseek-ai/* 的 lib 里有 `new URL('../x', import.meta.url)` 却不在此
+ * 名单，就中断构建——否则该资源在 exe 里会解析到虚拟根并静默读不到。
+ */
+export const RELATIVE_URL_PACKAGES: readonly string[] = [
+  'dsh-creation-recommendations',
+  'dsh-plugin-recommendations',
+  'dsh-experimental-speech-to-text-sensevoice',
+  'dsh-sandbox-windows-acl',
+  'dsh-host-directory-picker-native',
+  'dsh-plugin-market',
+  'dsh-session-persistence-jsonl',
+  'dsh-session-persistence-sqlite',
+  'dsh-skill-badge',
+  'dsh-skill-office',
+]
+
+/**
+ * 同样出现相对 URL、但**不需要**本补丁的包，附原因。
+ *
+ * 它们要么由真实子进程按磁盘路径启动（包本身在 KEEP_LIB_JS / FULL_COPY 里），
+ * 要么那个 URL 只是开发期兜底（外面套 try/catch），要么目标只是一个清单文件
+ * 由 inline-manifest / install-anchor 单独处理。给它们注入垫片会打破模块格式
+ * （把 CJS 变成 ESM），实测会让宿主启动报
+ * `Export named 'stripTypeScriptTypes' not found in module 'node:module'`。
+ *
+ * 这张表的用处：上游**新增**一个用相对 URL 读资源的包时不在两张表里，
+ * 构建会中断并指名道姓。
+ */
+const KNOWN_SAFE_RELATIVE_URL: Readonly<Record<string, string>> = {
+  'dsh': '只读 ../package.json，由 install-anchor 单独改定位',
+  'dsh-app-boot': '只读 ../package.json，由 inline-manifest 处理',
+  'dsh-cua': '../lib/bridge.js 作为模块 URL 交给 PTC，走 __DSH_INSTALL_ROOT__ 解析',
+  'dsh-experimental-inspector': './worker.js 由 Bun 的 Worker 从虚拟根加载，无需落盘',
+  'dsh-harness-dev-context': '../../../.. 只用于开发期定位仓库根，套在 try 里',
+  'dsh-ptc-runtime-node': './process.js 由子进程按磁盘路径启动，包本身在 KEEP_LIB_JS',
+  'dsh-sandbox-local': '../../../../tsconfig.base.json 只是开发期兜底',
+  'dsh-subprocess-local': 'tsconfig 只用于开发期兜底；./bin.ts 在产物里不存在',
+  'libreoffice-kit': '入口路径交给子进程，包本身在 FULL_COPY 整包落盘',
+  'node-addon-system': '无原生绑定可加载，Windows 上不启用',
+}
+
+/**
+ * 判断某个包是否已经被相对 URL 垫片覆盖或明确不需要。
+ *
+ * @param name 包名（不含作用域前缀）。
+ * @returns 需要补丁却没覆盖时返回 false。
+ */
+export function relativeUrlCovered(name: string): boolean {
+  return RELATIVE_URL_PACKAGES.includes(name)
+    || Object.hasOwn(KNOWN_SAFE_RELATIVE_URL, name)
+}
+
 export const packageRelativeUrl: LoadPatch = {
   name: 'package-relative-url',
-  filter: /@deepseek-ai[\\/](?:dsh-creation-recommendations|dsh-plugin-recommendations|dsh-experimental-speech-to-text-sensevoice|dsh-sandbox-windows-acl|dsh-host-directory-picker-native|dsh-plugin-market|dsh-session-persistence-jsonl|dsh-session-persistence-sqlite)[\\/]lib[\\/].*\.js$/,
+  filter: new RegExp(
+    `@deepseek-ai[\\\\/](?:${RELATIVE_URL_PACKAGES.join('|')})[\\\\/]lib[\\\\/].*\\.js$`,
+  ),
   // 每个包各自的标记：任一包的上游改写了这些语句，自检就会报 MISS。
   requires: [
     'new URL("../skills/personalized-pages.md", import.meta.url)',
@@ -103,6 +161,8 @@ export const packageRelativeUrl: LoadPatch = {
     'new URL("./worker.cjs", import.meta.url)',
     // eslint-disable-next-line no-template-curly-in-string -- 上游源码的逐字副本
     'new URL(`../resources/sql/${name}.sql`, import.meta.url)',
+    'new URL("../assets/dsh-badge.md", import.meta.url)',
+    'new URL("../assets/", import.meta.url)',
   ],
   apply: (code, filePath) => {
     // 幂等：同一个文件可能被应用两次（assets.gen 写磁盘副本 + Bun.build 打包）。
@@ -138,4 +198,24 @@ export const packageRelativeUrl: LoadPatch = {
 
     return `${HELPER}\n${patched}`
   },
+}
+
+/**
+ * 找出源码里所有「用相对 URL 读随包资源」的目标路径。
+ *
+ * 构建自检（scripts/checks.ts）与补丁本身共用这一份规则，避免两处正则漂移：
+ * 早先自检只认单引号，双引号的用法整个漏报。
+ *
+ * @param code 文件内容。
+ * @returns 相对路径列表，已剔除 package.json。
+ */
+export function relativeUrlTargets(code: string): string[] {
+  const targets: string[] = []
+  for (const match of code.matchAll(RELATIVE_URL)) {
+    const rel = match[2]
+    if (rel === undefined || SKIP.test(rel))
+      continue
+    targets.push(rel)
+  }
+  return targets
 }

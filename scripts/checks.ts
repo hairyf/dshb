@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { LOAD_PATCH_GROUPS, RESOLVE_PATCHES } from '../preload/patches/index.ts'
+import { relativeUrlCovered, relativeUrlTargets } from '../preload/patches/package-relative-url.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
 import { NATIVE_LAZY_PACKAGES } from './assets.gen.ts'
 import { count, fail, ok, warn } from './report.ts'
@@ -129,6 +130,15 @@ export function checkPatches(verbose = true): PatchReport {
     }
   }
 
+  // 上游新增「用相对 URL 读随包资源」的包却没加进补丁名单时，构建必须中断：
+  // 这类资源在 exe 里会解析到虚拟根，读不到又不报错，属于最难发现的缺失。
+  const uncovered = uncoveredRelativeUrlPackages()
+  if (uncovered.length > 0) {
+    if (verbose)
+      fail(`UNCOVERED 这些包的 lib 用相对 URL 读资源，但不在 packageRelativeUrl 名单里: ${uncovered.join(', ')}`)
+    failures += uncovered.length
+  }
+
   return {
     applied: appliedGroups,
     files: appliedFiles,
@@ -136,6 +146,41 @@ export function checkPatches(verbose = true): PatchReport {
     resolved: RESOLVE_PATCHES.length,
     failures,
   }
+}
+
+/**
+ * 找出用了相对 URL 读资源、但补丁没覆盖的包。
+ *
+ * 判据是源码里出现 `new URL('<./ 或 ../ 开头>', import.meta.url)`。只扫
+ * @deepseek-ai/* 的 lib：那是随包发资源的地方，宿主自己的 preload 不适用。
+ *
+ * @returns 缺少补丁覆盖的包名。
+ */
+function uncoveredRelativeUrlPackages(): string[] {
+  const scope = join(ROOT, 'node_modules', '@deepseek-ai')
+  if (!existsSync(scope))
+    return []
+  const missing: string[] = []
+  for (const entry of readdirSync(scope, { withFileTypes: true })) {
+    if (!entry.isDirectory() || relativeUrlCovered(entry.name))
+      continue
+    const lib = join(scope, entry.name, 'lib')
+    if (!existsSync(lib))
+      continue
+    let usesRelativeUrl = false
+    for (const file of walk(lib)) {
+      if (!/\.(?:js|mjs|cjs)$/.test(file))
+        continue
+      // 与补丁共用同一份匹配规则，避免两处正则漂移。
+      if (relativeUrlTargets(readFileSync(file, 'utf8')).length > 0) {
+        usesRelativeUrl = true
+        break
+      }
+    }
+    if (usesRelativeUrl)
+      missing.push(entry.name)
+  }
+  return missing
 }
 
 if (import.meta.main) {
