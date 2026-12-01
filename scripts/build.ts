@@ -3,7 +3,7 @@
 // 四个生成脚本各自有 import.meta.main 守卫，所以用子进程串行调用；
 // 步骤编号通过 DSHB_BUILD_STEPS / DSHB_BUILD_STEP 环境变量传给子进程，
 // 输出格式由 scripts/report.ts 统一管理。
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { dshBuildPlugin } from '../preload/build.ts'
@@ -161,5 +161,39 @@ if (import.meta.main) {
   process.env.DSHB_BUILD_STEP = '4'
   await runGenerator('package.platform.ts', 5)
 
+  // 打包后再验一遍关键路径。
+  //
+  // 这些文件不是「锦上添花」：dsh-doc 技能按 DSH_INSTALL_DIR/docs 找资料，
+  // 客户端模块清单要靠各包的 lib/client*.js 才建得起来，原生模块少一个就直接
+  // 起不来。它们被静默裁掉时页面照样能开、日志也没有错误，所以在交付前拦一道，
+  // 让上游升级导致的结构变化当场炸掉，而不是等用户发现功能没了。
+  verifyPackagedLayout(join(ROOT, 'packages', `${process.platform}-${process.arch}`, 'dist'))
+
   endBuild(started)
+}
+
+/**
+ * 校验交付目录里的关键路径。
+ * @param dist 平台包里的 dist 目录。
+ */
+function verifyPackagedLayout(dist: string): void {
+  const required = [
+    // 文档：官方 npm 布局规定的位置，dsh-doc 技能照此查找。
+    'vendor/@deepseek-ai/dsh/docs/user/index.md',
+    'vendor/@deepseek-ai/dsh/package.json',
+    // 原生模块：Windows 只有 conpty，POSIX 是 pty。
+    process.platform === 'win32'
+      ? 'vendor/node-pty/prebuilds/win32-x64/conpty.node'
+      : `vendor/node-pty/prebuilds/${process.platform}-${process.arch}/pty.node`,
+    // LibreOffice 引擎入口。
+    process.platform === 'win32'
+      ? 'vendor/@deepseek-ai/libreoffice-kit-win32-x64/bin/dsoffice.exe'
+      : 'vendor/@deepseek-ai/libreoffice-kit/bin/dsoffice',
+  ]
+  const missing = required.filter(relative => !existsSync(join(dist, ...relative.split('/'))))
+  if (missing.length > 0) {
+    fail(`Packaged layout is missing: ${missing.join(', ')}`)
+    process.exit(1)
+  }
+  ok(`Packaged layout: ${required.length} critical paths present`)
 }
