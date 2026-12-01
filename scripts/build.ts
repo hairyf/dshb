@@ -4,7 +4,7 @@
 // 步骤编号通过 DSHB_BUILD_STEPS / DSHB_BUILD_STEP 环境变量传给子进程，
 // 输出格式由 scripts/report.ts 统一管理。
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
 import process from 'node:process'
 import { dshBuildPlugin } from '../preload/build.ts'
@@ -236,7 +236,33 @@ function pruneBundledSources(metafile: { inputs: Record<string, unknown> } | nul
     if (existsSync(lib))
       walk(lib, `${SCOPED_DIR}/${entry.name}`)
   }
-  ok(`Pruned inlined sources: ${count(removed)} files (${mb(bytes)})`)
+  // 删完文件会留下空目录（实测 148 个，例如只含已内联代码的 `<pkg>/lib`）。
+  // 空目录不占空间，但交付目录要求「零空文件夹」：它们会让「这个包是不是空了」
+  // 这类判断产生歧义，也会出现在 tar 列表里。自底向上逐层删除。
+  let dirsRemoved = 0
+  const pruneEmptyDirs = (dir: string): boolean => {
+    let empty = true
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (!entry.isDirectory()) {
+        empty = false
+        continue
+      }
+      if (pruneEmptyDirs(full)) {
+        rmdirSync(full)
+        dirsRemoved += 1
+      }
+      else {
+        empty = false
+      }
+    }
+    return empty
+  }
+  for (const entry of readdirSync(scope, { withFileTypes: true })) {
+    if (entry.isDirectory())
+      pruneEmptyDirs(join(scope, entry.name))
+  }
+  ok(`Pruned inlined sources: ${count(removed)} files (${mb(bytes)}), ${count(dirsRemoved)} empty dirs`)
 }
 
 /**
