@@ -4,11 +4,11 @@
 // 步骤编号通过 DSHB_BUILD_STEPS / DSHB_BUILD_STEP 环境变量传给子进程，
 // 输出格式由 scripts/report.ts 统一管理。
 import { spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve, sep } from 'node:path'
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
 import process from 'node:process'
 import { dshBuildPlugin } from '../preload/build.ts'
-import { EMBED_STAGE_DIR } from './assets.gen.ts'
+import { EMBED_STAGE_DIR, SCOPED_DIR, subprocessClosure } from './assets.gen.ts'
 import { beginBuild, count, endBuild, fail, mb, ok, step } from './report.ts'
 
 const ROOT = join(import.meta.dir, '..')
@@ -63,39 +63,10 @@ async function runGenerator(script: string, index: number): Promise<void> {
   }
 }
 
-/**
- * 先跑一遍纯打包（不编译），把「哪些文件会被内联进 exe」记下来。
- *
- * 这些文件在磁盘上的副本是纯重复：bundle 里已经有一份，运行期不会再从磁盘读。
- * assets 步骤据此跳过它们，分发目录因此少掉十几 MB。用 bun 自己的 metafile 而不是
- * 猜路径，因为「会不会被内联」由打包器的解析结果决定，人工判断迟早会错。
- *
- * 只写到 .temp，不产出任何分发内容；assets.gen.ts 读不到时按「不跳过」处理。
- */
-async function scanBundleInputs(): Promise<void> {
-  const result = await Bun.build({
-    entrypoints: [ENTRY],
-    plugins: [dshBuildPlugin],
-    target: 'bun',
-    minify: { whitespace: true, syntax: true },
-    metafile: true,
-    outdir: join(ROOT, '.temp', 'bundle-scan'),
-  })
-  if (!result.success || result.metafile === undefined) {
-    fail('Bundle scan failed; assets will keep every file')
-    writeFileSync(join(ROOT, '.temp', 'bundled-inputs.json'), '[]', 'utf8')
-    return
-  }
-  const absolute = Object.keys(result.metafile.inputs)
-    .map(path => resolve(ROOT, path).replaceAll('\\', '/'))
-  writeFileSync(join(ROOT, '.temp', 'bundled-inputs.json'), JSON.stringify(absolute), 'utf8')
-}
-
 if (import.meta.main) {
   const started = Date.now()
   const { version } = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { version: string }
   beginBuild(5, version)
-  await scanBundleInputs()
 
   await runGenerator('platforms.gen.ts', 1)
   await runGenerator('builtins.gen.ts', 2)
@@ -126,6 +97,9 @@ if (import.meta.main) {
     entrypoints: [ENTRY],
     plugins: [dshBuildPlugin],
     target: 'bun',
+    // 记录「哪些文件被内联进了 exe」：打包后的 pruneBundledSources 用它删掉磁盘上的
+    // 重复副本。复用这一次构建，不额外跑一遍打包。
+    metafile: true,
     // 压空白 + 语法折叠，但**不改标识符**。
     // dsh-api-gateway 用 Function.prototype.toString 提取参数名做 RPC 绑定，
     // minify.identifiers 会把参数名改成 a/b/c 从而破坏它；
@@ -193,6 +167,8 @@ if (import.meta.main) {
   const size = statSync(OUTFILE).size
   ok(`Output binary: ${OUTFILE.slice(ROOT.length + 1)} (${mb(size)}, ${((Date.now() - buildStarted) / 1000).toFixed(1)}s)`)
 
+  pruneBundledSources(result.metafile)
+
   // 最后一步：把整个 dist/ 移进平台包，仓库根不再留下产物。
   process.env.DSHB_BUILD_STEP = '4'
   await runGenerator('package.platform.ts', 5)
@@ -206,6 +182,61 @@ if (import.meta.main) {
   verifyPackagedLayout(join(ROOT, 'packages', `${process.platform}-${process.arch}`, 'dist'))
 
   endBuild(started)
+}
+
+/**
+ * 删掉已经内联进 exe 的 `lib/*.js`。
+ *
+ * 这些文件的字节已经在 bundle 里，运行期不会再从磁盘读第二遍，留着就是纯粹的
+ * 重复。判定依据是打包器自己给的 metafile，而不是「lib 目录一律算数」——
+ * 子进程闭包里的包必须原样保留，它们会被真实进程按绝对路径 import。
+ * @param metafile 编译产物的 metafile；缺失时宁可一个都不删。
+ */
+function pruneBundledSources(metafile: { inputs: Record<string, unknown> } | null | undefined): void {
+  if (metafile === null || metafile === undefined) {
+    fail('Compile produced no metafile; keeping every file on disk')
+    return
+  }
+  // metafile 的键是相对仓库根的 node_modules 路径，而磁盘副本在 dist/node_modules 下，
+  // 两者要映射到同一棵树才能比对。
+  const inlined = new Set(
+    Object.keys(metafile.inputs)
+      .map(path => path.replaceAll('\\', '/'))
+      .filter(path => path.startsWith('node_modules/'))
+      .map(path => join(ROOT, 'dist', ...path.split('/')).replaceAll('\\', '/')),
+  )
+  const closure = subprocessClosure(join(ROOT, 'node_modules'))
+  const scope = join(ROOT, 'dist', 'node_modules', SCOPED_DIR)
+  if (!existsSync(scope))
+    return
+  let removed = 0
+  let bytes = 0
+  const walk = (dir: string, qualified: string): void => {
+    if (closure.has(qualified))
+      return
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        walk(full, qualified)
+        continue
+      }
+      if (!/\.(?:js|mjs|cjs)$/.test(entry.name))
+        continue
+      if (!inlined.has(full.replaceAll('\\', '/')))
+        continue
+      bytes += statSync(full).size
+      rmSync(full)
+      removed += 1
+    }
+  }
+  for (const entry of readdirSync(scope, { withFileTypes: true })) {
+    if (!entry.isDirectory())
+      continue
+    const lib = join(scope, entry.name, 'lib')
+    if (existsSync(lib))
+      walk(lib, `${SCOPED_DIR}/${entry.name}`)
+  }
+  ok(`Pruned inlined sources: ${count(removed)} files (${mb(bytes)})`)
 }
 
 /**
