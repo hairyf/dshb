@@ -3,7 +3,7 @@
 // 四个生成脚本各自有 import.meta.main 守卫，所以用子进程串行调用；
 // 步骤编号通过 DSHB_BUILD_STEPS / DSHB_BUILD_STEP 环境变量传给子进程，
 // 输出格式由 scripts/report.ts 统一管理。
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import process from 'node:process'
 import { dshBuildPlugin } from '../preload/build.ts'
@@ -185,15 +185,24 @@ function verifyPackagedLayout(dist: string): void {
     process.platform === 'win32'
       ? 'vendor/node-pty/prebuilds/win32-x64/conpty.node'
       : `vendor/node-pty/prebuilds/${process.platform}-${process.arch}/pty.node`,
-    // LibreOffice 引擎入口。
-    process.platform === 'win32'
-      ? 'vendor/@deepseek-ai/libreoffice-kit-win32-x64/bin/dsoffice.exe'
-      : 'vendor/@deepseek-ai/libreoffice-kit/bin/dsoffice',
   ]
   const missing = required.filter(relative => !existsSync(join(dist, ...relative.split('/'))))
+
+  // LibreOffice 引擎的包名带平台后缀（libreoffice-kit-win32-x64 /
+  // libreoffice-kit-darwin-arm64 / …），所以按目录扫，不写死名字。
+  const scoped = join(dist, 'vendor', '@deepseek-ai')
+  const engines = existsSync(scoped)
+    ? readdirSync(scoped)
+        .filter(name => name.startsWith('libreoffice-kit'))
+        .filter(name => ['dsoffice', 'dsoffice.exe']
+          .some(binary => existsSync(join(scoped, name, 'bin', binary))))
+    : []
+  if (engines.length === 0)
+    missing.push('vendor/@deepseek-ai/libreoffice-kit*/bin/dsoffice[.exe]')
+
   if (missing.length > 0) {
     fail(`Packaged layout is missing: ${missing.join(', ')}`)
     process.exit(1)
   }
-  ok(`Packaged layout: ${required.length} critical paths present`)
+  ok(`Packaged layout: ${required.length} critical paths + engine (${engines.join(', ')}) present`)
 }
