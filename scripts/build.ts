@@ -20,6 +20,15 @@ const OUTFILE = join(ROOT, 'dist', process.platform === 'win32'
   : 'dsh')
 
 /**
+ * 语音转写包名里的平台标识：Windows 写作 win，其余与 process.platform 一致。
+ * 必须声明在 `import.meta.main` 之前——构建在那个代码块里就开始调用校验函数，
+ * 声明在后面会被 TDZ 拦下（`Cannot access before initialization`）。
+ */
+const SHERPA_PLATFORM = process.platform === 'win32'
+  ? 'win'
+  : process.platform
+
+/**
  * 是否把暂存的可嵌入资源打进可执行文件。
  *
  * 必须是**开启**的：`scripts/assets.gen.ts` 先把可嵌入资源分拣到
@@ -286,6 +295,24 @@ function directorySize(dir: string): number {
 }
 
 /**
+ * 只在源包确实存在时才校验的交付路径。
+ *
+ * 这些是平台相关的可选依赖：上游对某些平台（例如 win32-arm64 的 ripgrep、sherpa）
+ * 并不发布对应包，此时 dist 里本来就不会有，写死路径只会让构建误报——上一次
+ * win32-arm64 的发布就是这样被打回的。源包在 node_modules 里存在，才说明这个平台
+ * 应该带上它。
+ * @param packageName node_modules 下的包名。
+ * @param relative 交付目录里的相对路径。
+ * @returns 需要校验的路径；该平台没有这个包时返回 undefined。
+ */
+function platformPath(packageName: string, relative: string): string | undefined {
+  const source = join(ROOT, 'node_modules', ...packageName.split('/'))
+  return existsSync(join(source, 'package.json'))
+    ? relative
+    : undefined
+}
+
+/**
  * 校验交付目录里的关键路径。
  * @param dist 平台包里的 dist 目录。
  */
@@ -299,22 +326,31 @@ function verifyPackagedLayout(dist: string): void {
     'vendor/@deepseek-ai/dsh/README.md',
     'vendor/@deepseek-ai/dsh/package.json',
     // 搜索工具把 rg 当外部进程启动，二进制不在就会在每次 grep 时失败。
-    process.platform === 'win32'
-      ? 'vendor/@vscode/ripgrep-win32-x64/bin/rg.exe'
-      : `vendor/@vscode/ripgrep-${process.platform}-${process.arch}/bin/rg`,
-    // 语音转写引擎：补丁按绝对路径加载这个 .node。
-    process.platform === 'win32'
-      ? 'vendor/sherpa-onnx-win-x64/sherpa-onnx.node'
-      : `vendor/sherpa-onnx-${process.platform}-${process.arch}/sherpa-onnx.node`,
+    platformPath(
+      `@vscode/ripgrep-${process.platform}-${process.arch}`,
+      `vendor/@vscode/ripgrep-${process.platform}-${process.arch}/bin/rg${process.platform === 'win32'
+        ? '.exe'
+        : ''}`,
+    ),
+    // 语音转写引擎：补丁按绝对路径加载这个 .node。包名里 Windows 写作 win 而不是 win32。
+    platformPath(
+      `sherpa-onnx-${SHERPA_PLATFORM}-${process.arch}`,
+      `vendor/sherpa-onnx-${SHERPA_PLATFORM}-${process.arch}/sherpa-onnx.node`,
+    ),
     // 原生模块：Windows 只有 conpty，POSIX 是 pty。
-    process.platform === 'win32'
-      ? 'vendor/node-pty/prebuilds/win32-x64/conpty.node'
-      : `vendor/node-pty/prebuilds/${process.platform}-${process.arch}/pty.node`,
+    platformPath(
+      'node-pty',
+      `vendor/node-pty/prebuilds/${process.platform}-${process.arch}/${process.platform === 'win32'
+        ? 'conpty'
+        : 'pty'}.node`,
+    ),
     // inspector 的开发者工具界面：整棵目录都由 HTTP 发出，少一个 chunk 面板就打不开。
     // 曾经按文件名裁 lib/*.js 时把这里 20 MB 的 chunks 全剪掉了，页面照常、资源全 404。
     'vendor/@deepseek-ai/dsh-experimental-inspector/lib/devtools/entrypoints',
   ]
-  const missing = required.filter(relative => !existsSync(join(dist, ...relative.split('/'))))
+  const missing = required
+    .filter((relative): relative is string => relative !== undefined)
+    .filter(relative => !existsSync(join(dist, ...relative.split('/'))))
 
   // LibreOffice 引擎的平台差异太多，不适合写死路径：包名带平台与 libc 后缀
   // （libreoffice-kit-win32-x64 / -linux-x64-glibc / -darwin-arm64 …），入口在
@@ -335,7 +371,7 @@ function verifyPackagedLayout(dist: string): void {
     fail(`Packaged layout is missing: ${missing.join(', ')}`)
     process.exit(1)
   }
-  ok(`Packaged layout: ${required.length} critical paths + engine (${engineDirs.join(', ')}, ${engineMb.toFixed(0)} MB) present`)
+  ok(`Packaged layout: ${required.filter(Boolean).length} critical paths + engine (${engineDirs.join(', ')}, ${engineMb.toFixed(0)} MB) present`)
 
   verifyPublishManifest(dist)
 }
