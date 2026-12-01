@@ -3,7 +3,7 @@
 // 只测量、不判定。数值随机器差异很大，用途是「同一台机器上改前改后对比」，
 // 以及确认打包没有引入数量级的退化。
 import { spawn, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -34,6 +34,8 @@ function stageBinary(): string {
     rmSync(BENCH_STAGE, { recursive: true, force: true })
     mkdirSync(BENCH_STAGE, { recursive: true })
     cpSync(dirname(PACKAGED), join(BENCH_STAGE, 'dist'), { recursive: true })
+    // 依赖在根 node_modules：链接到 exe 旁边，模拟真实安装。
+    symlinkSync(join(ROOT, 'node_modules'), join(BENCH_STAGE, 'dist', 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
   }
   catch {
     return PACKAGED

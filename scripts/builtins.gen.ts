@@ -220,7 +220,6 @@ for (const spec of LAZY_SPECS) {
 mkdirSync(join(root, '.temp'), { recursive: true })
 const lines = [
   '// 由 scripts/builtins.gen.ts 生成，请勿手工编辑。',
-  '// 由 scripts/builtins.gen.ts 生成，请勿手工编辑。',
   '// 编译产物用这张表把插件名解析到打包进 exe 的模块，保证与宿主共享同一模块实例。',
   'export const BUILTIN_PLUGINS: Record<string, () => Promise<unknown>> = {',
   ...resolvable.map(spec => `  ${JSON.stringify(spec)}: () => import(${JSON.stringify(spec)}),`),

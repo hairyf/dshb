@@ -46,7 +46,23 @@ if (binary === undefined) {
   process.exit(1)
 }
 
-const child = spawn(binary, process.argv.slice(2), { stdio: 'inherit' })
+// 依赖在根 node_modules：把它的位置传给 exe。
+function installRoot() {
+  try {
+    const require = createRequire(import.meta.url)
+    const manifest = require.resolve('@deepseek-ai/dsh/package.json')
+    return dirname(dirname(dirname(manifest)))
+  }
+  catch {
+    return undefined
+  }
+}
+
+const root = installRoot()
+const child = spawn(binary, process.argv.slice(2), {
+  stdio: 'inherit',
+  env: { ...process.env, ...(root === undefined ? {} : { DSH_BUN_INSTALL_ROOT: root }) },
+})
 
 // 转发退出信号，让 Ctrl-C 等交互与直接运行二进制一致。
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {

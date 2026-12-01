@@ -28,6 +28,8 @@ export const VENDOR_DIR = 'vendor'
 
 /** 目录大小，用于构建报告。 */
 function directorySize(dir: string): number {
+  if (!existsSync(dir))
+    return 0
   let total = 0
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name)

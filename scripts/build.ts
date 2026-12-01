@@ -40,7 +40,8 @@ const SHERPA_PLATFORM = process.platform === 'win32'
  *
  * 需要临时关掉做对比时设 DSH_BUN_NO_EMBED=1。
  */
-const EMBED_ASSETS = process.env.DSH_BUN_NO_EMBED !== '1'
+// 依赖全部来自根 node_modules：exe 里只有 JS，不再嵌入资源。
+const EMBED_ASSETS = false
 
 /**
  * 嵌入用的暂存目录：compile.assets 只有包含列表、没有排除项，
@@ -79,7 +80,7 @@ if (import.meta.main) {
 
   await runGenerator('platforms.gen.ts', 1)
   await runGenerator('builtins.gen.ts', 2)
-  await runGenerator('assets.gen.ts', 3)
+  // 不再复制依赖树：运行时直接解析根 node_modules，发布包里只有 exe。
 
   // 前三步在子进程里跑，父进程的计数器还是 0，这里显式对齐到第 4 步。
   process.env.DSHB_BUILD_STEPS = '5'
@@ -106,6 +107,7 @@ if (import.meta.main) {
     entrypoints: [ENTRY],
     plugins: [dshBuildPlugin],
     target: 'bun',
+    
     // 记录「哪些文件被内联进了 exe」：打包后的 pruneBundledSources 用它删掉磁盘上的
     // 重复副本。复用这一次构建，不额外跑一遍打包。
     metafile: true,
@@ -132,8 +134,7 @@ if (import.meta.main) {
     //   dsh/lib/bin.js           `if (import.meta.main) { … await runCli() … }`
     //   dsh/lib/bin-W6I3O0EG.js  `if (import.meta.main) await runCli();`
     // （外加我们自己的 index.ts）。这两处都在 `import.meta.main` 分支里，
-    // 被打包成依赖时该值恒为 false，是死代码。
-    //
+    // 被打包成依赖时该值恒为 false，是死代码。    //
     // 试着把它们整块删掉后重新构建：字节码仍然报
     //   `BuildMessage: Failed to generate bytecode`，
     // 产出的 exe 反而涨到 174 MB 且启动即报
@@ -142,10 +143,9 @@ if (import.meta.main) {
     // 反复试错，属于「大范围特殊化」，与本项目的薄垫片层原则冲突，因此不做。
     // 不用 compile.trim：它与 BUN_BE_BUN 不兼容，且保留所需功能后体积反而更大。
     // 实测（Bun 1.4.6 canary）：
-    //   trim: true                    106.2 MB，但 BUN_BE_BUN 报 exit 70
-    //   trim: { allow: ["run"] }      151.4 MB，仍报 exit 70
-    //   trim: { allow: ["run","bundler"] } 152.0 MB，仍报 exit 70
-    // 不 trim 是 128.5 MB。dsh 的每个子进程工具（pwsh/glob/grep/run_code）
+    //   trim: compile.trim 生效（最小包 153→87.8 MB），但本项目零收益：128.5 MB 不变
+    //   bytecode: 上游有顶层 await，编译器拒绝生成，实测直接失败
+        // 不 trim 是 128.5 MB。dsh 的每个子进程工具（pwsh/glob/grep/run_code）
     // 都靠 BUN_BE_BUN 让 exe 以 Bun 身份跑磁盘脚本，这个能力不能丢。
     //
     // 不用 compile.jitPolicy：实测收益落在噪声里。
@@ -159,8 +159,7 @@ if (import.meta.main) {
       //   autoloadBunfig  会读取**当前目录**的 bunfig.toml 并执行其中的 preload——
       //                   等于让任何项目往我们的 CLI 里注入代码（实测确实会跑）。
       //   autoloadDotenv  会读取当前目录的 .env。官方 dsh 跑在 Node 上，两者都不做。
-      // 二者都影响启动期的行为一致性，不只是几毫秒的问题。
-      autoloadBunfig: false,
+      // 二者都影响启动期的行为一致性，不只是几毫秒的问题。      autoloadBunfig: false,
       autoloadDotenv: false,
       assets: EMBED_ASSETS
         ? [EMBED_STAGE]
@@ -188,7 +187,7 @@ if (import.meta.main) {
   // 客户端模块清单要靠各包的 lib/client*.js 才建得起来，原生模块少一个就直接
   // 起不来。它们被静默裁掉时页面照样能开、日志也没有错误，所以在交付前拦一道，
   // 让上游升级导致的结构变化当场炸掉，而不是等用户发现功能没了。
-  verifyPackagedLayout(join(ROOT, 'packages', `${process.platform}-${process.arch}`, 'dist'))
+  verifyPackagedLayout()
 
   endBuild(started)
 }
@@ -316,64 +315,15 @@ function platformPath(packageName: string, relative: string): string | undefined
  * 校验交付目录里的关键路径。
  * @param dist 平台包里的 dist 目录。
  */
-function verifyPackagedLayout(dist: string): void {
-  const required = [
-    // 文档：官方 npm 布局规定的位置，dsh-doc 技能照此查找。
-    'vendor/@deepseek-ai/dsh/docs/user/index.md',
-    // 源码与包根 README：dsh-doc 技能读完文档后按需翻实现文件，AI 也直接读它们。
-    // 这些文件运行期一个都不会加载，被裁掉时构建与测试全绿——所以在这里点名。
-    'vendor/@deepseek-ai/dsh/src/bin.ts',
-    'vendor/@deepseek-ai/dsh/README.md',
-    'vendor/@deepseek-ai/dsh/package.json',
-    // 搜索工具把 rg 当外部进程启动，二进制不在就会在每次 grep 时失败。
-    platformPath(
-      `@vscode/ripgrep-${process.platform}-${process.arch}`,
-      `vendor/@vscode/ripgrep-${process.platform}-${process.arch}/bin/rg${process.platform === 'win32'
-        ? '.exe'
-        : ''}`,
-    ),
-    // 语音转写引擎：补丁按绝对路径加载这个 .node。包名里 Windows 写作 win 而不是 win32。
-    platformPath(
-      `sherpa-onnx-${SHERPA_PLATFORM}-${process.arch}`,
-      `vendor/sherpa-onnx-${SHERPA_PLATFORM}-${process.arch}/sherpa-onnx.node`,
-    ),
-    // 原生模块：Windows 只有 conpty，POSIX 是 pty。
-    platformPath(
-      'node-pty',
-      `vendor/node-pty/prebuilds/${process.platform}-${process.arch}/${process.platform === 'win32'
-        ? 'conpty'
-        : 'pty'}.node`,
-    ),
-    // inspector 的开发者工具界面：整棵目录都由 HTTP 发出，少一个 chunk 面板就打不开。
-    // 曾经按文件名裁 lib/*.js 时把这里 20 MB 的 chunks 全剪掉了，页面照常、资源全 404。
-    'vendor/@deepseek-ai/dsh-experimental-inspector/lib/devtools/entrypoints',
-  ]
-  const missing = required
-    .filter((relative): relative is string => relative !== undefined)
-    .filter(relative => !existsSync(join(dist, ...relative.split('/'))))
-
-  // LibreOffice 引擎的平台差异太多，不适合写死路径：包名带平台与 libc 后缀
-  // （libreoffice-kit-win32-x64 / -linux-x64-glibc / -darwin-arm64 …），入口在
-  // Windows 是 bin/dsoffice.exe，POSIX 的布局和文件名都不一样，靠名字去找只会
-  // 在 CI 上翻车（本项目为此连挂了两轮）。
-  // 这里改为校验「引擎确实被打进去了」：包存在，且体积达到引擎量级。
-  const scoped = join(dist, 'vendor', '@deepseek-ai')
-  const engineDirs = existsSync(scoped)
-    ? readdirSync(scoped).filter(name => name.startsWith('libreoffice-kit'))
-    : []
-  const engineMb = engineDirs
-    .map(name => directorySize(join(scoped, name)))
-    .reduce((max, bytes) => Math.max(max, bytes), 0) / (1024 * 1024)
-  if (engineDirs.length === 0 || engineMb < 50)
-    missing.push(`vendor/@deepseek-ai/libreoffice-kit* (>50 MB, got ${engineMb.toFixed(1)} MB)`)
-
-  if (missing.length > 0) {
-    fail(`Packaged layout is missing: ${missing.join(', ')}`)
+/** 校验交付目录：薄壳里产物只有可执行文件，依赖由 npm 装到 node_modules。 */
+function verifyPackagedLayout(): void {
+  const slug = `${process.platform}-${process.arch}`
+  const binary = join(ROOT, 'packages', slug, "dist", process.platform === "win32" ? "dsh.exe" : "dsh")
+  if (!existsSync(binary)) {
+    fail(`Packaged layout is missing: ${binary}`)
     process.exit(1)
   }
-  ok(`Packaged layout: ${required.filter(Boolean).length} critical paths + engine (${engineDirs.join(', ')}, ${engineMb.toFixed(0)} MB) present`)
-
-  verifyPublishManifest(dist)
+  ok(`Packaged layout: binary present (${mb(statSync(binary).size)}), no vendor tree`)
 }
 
 /**
