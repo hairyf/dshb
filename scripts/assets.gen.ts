@@ -13,6 +13,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { embedCompanions } from '../preload/patches/embed.ts'
 import { LOAD_PATCH_GROUPS } from '../preload/patches/index.ts'
 import { applyPatchGroup } from '../preload/utils/patch.ts'
+import { PLATFORM_TARGETS } from './platforms.ts'
 import { count, mb, ok, step } from './report.ts'
 
 /**
@@ -118,8 +119,19 @@ const RUNTIME_RESOURCE_DIRS = /(?:^|[\\/])(?:skills|assets|resources)[\\/]/i
  */
 const RUNTIME_TEMPLATE_DIRS = /(?:^|[\\/])templates[\\/]/i
 
-/** 当前平台的原生引擎包名；其它平台的引擎不随本次构建分发。 */
-export const ENGINE_PACKAGE = `libreoffice-kit-${process.platform}-${process.arch}`
+/**
+ * 当前平台的原生引擎包名；其它平台的引擎不随本次构建分发。
+ *
+ * 必须查 PLATFORM_TARGETS，不能靠 `libreoffice-kit-<os>-<arch>` 拼：Linux 的
+ * 实际包名带 libc 后缀（`libreoffice-kit-linux-x64-glibc`），拼出来的名字在
+ * node_modules 里不存在，引擎于是永远进不了 FULL_COPY，被打成几百 KB 的壳——
+ * 发布出去的 Linux 包里没有可用的 Office 引擎，而构建和测试都是绿的。
+ * 这个坑是构建末尾的关键路径校验在 CI 上抓到的。
+ */
+export const ENGINE_PACKAGE = PLATFORM_TARGETS.find(
+  target => target.os === process.platform && target.cpu === process.arch,
+)?.engine.replace(/^@deepseek-ai\//, '')
+?? `libreoffice-kit-${process.platform}-${process.arch}`
 
 /** 需要整包复制的包：引擎目录里是 exe/dll/字体，扩展名过滤会把它们全剪掉。 */
 export const FULL_COPY: ReadonlySet<string> = new Set(['libreoffice-kit', ENGINE_PACKAGE])
