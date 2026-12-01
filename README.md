@@ -248,6 +248,7 @@ bumpp.config.ts             版本发布配置
 
 | 模块 | 验证内容 |
 | --- | --- |
+| **Profile** | 内置 `web`（49.5 KB）、`headless`（13.6 KB）`--dump-config` 退出 0 且无 bundle 解析失败；`tui` / `rescue` 并非随包发布，报 `profile "tui" does not exist`，与源码模式逐字一致 |
 | **CLI** | `--version` / `--help` / `web` 正常启动；`--dump-config`、`--dump-default-config` 输出 49 KB 并退出 0；`--dump-config-schema` 与源码模式逐字一致（同样退出 1 并在 stderr 报上游的 schema 投影告警） |
 | **Web UI** | 76 个客户端模块加载正常，控制台 0 报错 |
 | **对话与模型** | 接入 DeepSeek 官方及第三方 Provider 真实会话 |
