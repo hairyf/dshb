@@ -145,64 +145,6 @@ export const ENGINE_PACKAGE = PLATFORM_TARGETS.find(
 export const FULL_COPY: ReadonlySet<string> = new Set(['libreoffice-kit', ENGINE_PACKAGE])
 
 /**
- * bundle 包：带 cordis.patch.yml 的包，profile 按包名解析它们来组装插件树。
- *
- * 判据是文件本身而不是硬编码名单：上游随时会新增 bundle（例如
- * dsh-client-ui-connectors），写死名单会让新 bundle 静默缺失。
- * 缺了 lib 就报 "cannot resolve profile bundle"，profile 被跳过。
- *
- * @param rootDir 项目的 node_modules。
- * @returns bundle 包名（不含作用域前缀）。
- */
-function bundlePackages(rootDir: string): Set<string> {
-  const names = new Set<string>()
-  const scope = join(rootDir, SCOPED_DIR)
-  if (!existsSync(scope))
-    return names
-  for (const entry of readdirSync(scope, { withFileTypes: true })) {
-    if (!entry.isDirectory())
-      continue
-    if (existsSync(join(scope, entry.name, 'cordis.patch.yml')))
-      names.add(entry.name)
-  }
-  return names
-}
-
-/**
- * bundle patch 里 insert 的插件名。
- *
- * profile 组装时按包名逐个解析这些插件（resolveBundleDir → 磁盘查找）。
- * 它们不在 vendor 里就会落到别处的旧副本，触发
- * `Plugin @deepseek-ai/dsh-session@0.2.2-rc.1 is incompatible with dsh 0.2.3-alpha.3`
- * 这类版本错配，插件被禁用、依赖它的服务全部拿不到。
- *
- * @param rootDir 项目的 node_modules。
- * @param bundles bundle 包名。
- * @returns patch 引用的包名（不含作用域前缀）。
- */
-function bundlePluginPackages(rootDir: string, bundles: ReadonlySet<string>): Set<string> {
-  const names = new Set<string>()
-  const scope = join(rootDir, SCOPED_DIR)
-  for (const bundle of bundles) {
-    const patchFile = join(scope, bundle, 'cordis.patch.yml')
-    if (!existsSync(patchFile))
-      continue
-    const text = readFileSync(patchFile, 'utf8')
-    for (const match of text.matchAll(/name:\s*['"]?(@deepseek-ai\/[^\s'"#]+)['"]?/g)) {
-      const spec = match[1]
-      if (spec === undefined)
-        continue
-      // 去掉子路径导出（dsh-plugin-manager/tools -> dsh-plugin-manager）。
-      const parts = spec.split('/')
-      const name = parts[1]
-      if (name !== undefined)
-        names.add(name)
-    }
-  }
-  return names
-}
-
-/**
  * 安装锚点包：dsh 自身、全部 bundle，以及 bundle patch 引用的插件。
  *
  * 上游 dsh-app-boot 用 `createRequire(安装锚点).resolve.paths()` 从 dsh 的
@@ -298,51 +240,6 @@ export const DISK_ONLY: ReadonlySet<string> = new Set([
   ...ANCHOR_PACKAGES,
 ])
 
-/**
- * 磁盘保留集 = 固定名单 + 裸包 + 子进态闭包。
- *
- * 集合里的名字直接与 keptPackages 的键比对，所以必须**原样**写出包在
- * node_modules 里的名字：
- *   - 作用域包是 `@deepseek-ai/dsh-base`
- *   - 裸包是 `node-pty`、`koffi`、`yaml`、`undici`
- *
- * 早先无条件给 DISK_ONLY 里的名字补 `@deepseek-ai/` 前缀，裸包于是永远匹配
- * 不上，被当成「可嵌入」再打进 exe 一份——同一批文件在 vendor/ 里已经有一份
- * （裸包是无条件落盘的），实测重复 3.7 MB。
- *
- * @param rootDir 项目的 node_modules。
- * @param closure 预先算好的子进程闭包；不传则现算。
- * @returns 需要留在磁盘上的包名（作用域包带前缀，裸包不带）。
- */
-export function diskOnlyPackages(rootDir: string, closure?: ReadonlySet<string>): Set<string> {
-  const names = new Set<string>()
-  // 命中 NEVER_EMBED_PREFIXES 的包一律落盘，理由见该常量的注释。
-  for (const name of readdirSync(rootDir)) {
-    if (!name.startsWith('@')) {
-      if (existsSync(join(rootDir, name, 'package.json')))
-        names.add(name)
-      continue
-    }
-    for (const scoped of readdirSync(join(rootDir, name))) {
-      const qualified = `${name}/${scoped}`
-      if (isNeverEmbed(qualified) && existsSync(join(rootDir, name, scoped, 'package.json')))
-        names.add(qualified)
-    }
-  }
-  for (const name of DISK_ONLY) {
-    // 裸包在 node_modules 顶层，加了作用域前缀就找不到；作用域短名才需要补。
-    names.add(existsSync(join(rootDir, name, 'package.json'))
-      ? name
-      : SCOPED_PREFIX + name)
-  }
-  // 闭包里的包全部落盘：子进程按真实路径解析 import。闭包同时含作用域包与裸包。
-  for (const name of closure ?? subprocessClosure(rootDir))
-    names.add(name)
-  for (const name of NATIVE_LAZY_PACKAGES)
-    names.add(name)
-  return names
-}
-
 /** 项目根目录。 */
 const ROOT = join(import.meta.dir, '..')
 
@@ -411,111 +308,6 @@ const SUBPROCESS_ENTRIES = [
   '@deepseek-ai/dsh-sandbox-windows-acl/lib/runner.js',
   '@deepseek-ai/dsh-subprocess-local/lib/runner.js',
 ]
-
-/** 从源码里抽出所有模块说明符：静态 import/export、动态 import()、createLazyRequire()。 */
-function specifiersOf(code: string): string[] {
-  const found: string[] = []
-  const patterns = [
-    /(?:^|\n)\s*(?:import|export)[^'"]*?from\s*['"]([^'"]+)['"]/g,
-    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
-    /\bcreateLazyRequire\s*\(\s*['"]([^'"]+)['"]/g,
-  ]
-  for (const pattern of patterns) {
-    let match: RegExpExecArray | null = pattern.exec(code)
-    while (match !== null) {
-      const specifier = match[1]
-      if (specifier !== undefined)
-        found.push(specifier)
-      match = pattern.exec(code)
-    }
-  }
-  return found
-}
-
-/** 把说明符解析成磁盘文件；裸包名按 exports/main 映射。 */
-function resolveSpecifier(specifier: string, fromFile: string, rootDir: string): string | undefined {
-  if (specifier.startsWith('.')) {
-    const base = resolve(dirname(fromFile), specifier)
-    for (const candidate of [
-      base,
-      `${base}.js`,
-      join(base, 'index.js'),
-    ]) {
-      if (existsSync(candidate))
-        return candidate
-    }
-    return undefined
-  }
-  if (specifier.startsWith('node:'))
-    return undefined
-  const segments = specifier.split('/')
-  const packageName = specifier.startsWith('@')
-    ? segments.slice(0, 2).join('/')
-    : (segments[0] as string)
-  const subpath = specifier.slice(packageName.length)
-  const packageDir = join(rootDir, ...packageName.split('/'))
-  const manifestPath = join(packageDir, 'package.json')
-  if (!existsSync(manifestPath))
-    return undefined
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
-    exports?: Record<string, string | Record<string, string>>
-    main?: string
-  }
-  const entry = subpath === ''
-    ? manifest.exports?.['.'] ?? manifest.main ?? 'index.js'
-    : manifest.exports?.[`.${subpath}`]
-  // 条件导出里没有 default 的包（例如 koffi 只有 import/require），
-  // 任取一个已声明的目标即可——这里只用来继续遍历依赖，不决定运行期解析。
-  const target = typeof entry === 'string'
-    ? entry
-    : entry?.default ?? entry?.import ?? entry?.require ?? entry?.node
-  return target === undefined
-    ? undefined
-    : join(packageDir, target)
-}
-
-/**
- * 收集子进程入口的真实依赖闭包（包名集合）。
- *
- * 关键：按**源码里真实出现的 import** 走，而不是按 package.json 的 dependencies。
- * 后者会把大量只给宿主用、子进程根本 import 不到的包也算进来
- * （实测声明闭包 45 个包，真实闭包只有 15 个）。
- * @param rootDir 项目的 node_modules。
- * @returns 需要留在磁盘上的包名（含作用域前缀）。
- */
-export function subprocessClosure(rootDir: string): Set<string> {
-  const packages = new Set<string>()
-  const visited = new Set<string>()
-  const walk = (file: string): void => {
-    if (visited.has(file) || !existsSync(file))
-      return
-    visited.add(file)
-    let code: string
-    try {
-      code = readFileSync(file, 'utf8')
-    }
-    catch {
-      return
-    }
-    for (const specifier of specifiersOf(code)) {
-      const next = resolveSpecifier(specifier, file, rootDir)
-      if (next === undefined)
-        continue
-      // 相对路径不是包，只有裸包名才计入磁盘保留集。
-      if (!specifier.startsWith('.') && !specifier.startsWith('node:')) {
-        const segments = specifier.split('/')
-        const packageName = specifier.startsWith('@')
-          ? segments.slice(0, 2).join('/')
-          : (segments[0] as string)
-        packages.add(packageName)
-      }
-      walk(next)
-    }
-  }
-  for (const entry of SUBPROCESS_ENTRIES)
-    walk(join(rootDir, ...entry.split('/')))
-  return packages
-}
 
 /**
  * 判断一个文件是否要复制。
@@ -813,4 +605,214 @@ function copyPatched(source: string, destination: string): void {
     copyFileSync(source, destination)
   else
     writeFileSync(destination, patched)
+}
+
+// ── 打包实现 ──────────────────────────────────────────────────
+
+/**
+ * bundle 包：带 cordis.patch.yml 的包，profile 按包名解析它们来组装插件树。
+ *
+ * 判据是文件本身而不是硬编码名单：上游随时会新增 bundle（例如
+ * dsh-client-ui-connectors），写死名单会让新 bundle 静默缺失。
+ * 缺了 lib 就报 "cannot resolve profile bundle"，profile 被跳过。
+ *
+ * @param rootDir 项目的 node_modules。
+ * @returns bundle 包名（不含作用域前缀）。
+ */
+function bundlePackages(rootDir: string): Set<string> {
+  const names = new Set<string>()
+  const scope = join(rootDir, SCOPED_DIR)
+  if (!existsSync(scope))
+    return names
+  for (const entry of readdirSync(scope, { withFileTypes: true })) {
+    if (!entry.isDirectory())
+      continue
+    if (existsSync(join(scope, entry.name, 'cordis.patch.yml')))
+      names.add(entry.name)
+  }
+  return names
+}
+
+/**
+ * bundle patch 里 insert 的插件名。
+ *
+ * profile 组装时按包名逐个解析这些插件（resolveBundleDir → 磁盘查找）。
+ * 它们不在 vendor 里就会落到别处的旧副本，触发
+ * `Plugin @deepseek-ai/dsh-session@0.2.2-rc.1 is incompatible with dsh 0.2.3-alpha.3`
+ * 这类版本错配，插件被禁用、依赖它的服务全部拿不到。
+ *
+ * @param rootDir 项目的 node_modules。
+ * @param bundles bundle 包名。
+ * @returns patch 引用的包名（不含作用域前缀）。
+ */
+function bundlePluginPackages(rootDir: string, bundles: ReadonlySet<string>): Set<string> {
+  const names = new Set<string>()
+  const scope = join(rootDir, SCOPED_DIR)
+  for (const bundle of bundles) {
+    const patchFile = join(scope, bundle, 'cordis.patch.yml')
+    if (!existsSync(patchFile))
+      continue
+    const text = readFileSync(patchFile, 'utf8')
+    for (const match of text.matchAll(/name:\s*['"]?(@deepseek-ai\/[^\s'"#]+)['"]?/g)) {
+      const spec = match[1]
+      if (spec === undefined)
+        continue
+      // 去掉子路径导出（dsh-plugin-manager/tools -> dsh-plugin-manager）。
+      const parts = spec.split('/')
+      const name = parts[1]
+      if (name !== undefined)
+        names.add(name)
+    }
+  }
+  return names
+}
+
+/**
+ * 磁盘保留集 = 固定名单 + 裸包 + 子进态闭包。
+ *
+ * 集合里的名字直接与 keptPackages 的键比对，所以必须**原样**写出包在
+ * node_modules 里的名字：
+ *   - 作用域包是 `@deepseek-ai/dsh-base`
+ *   - 裸包是 `node-pty`、`koffi`、`yaml`、`undici`
+ *
+ * 早先无条件给 DISK_ONLY 里的名字补 `@deepseek-ai/` 前缀，裸包于是永远匹配
+ * 不上，被当成「可嵌入」再打进 exe 一份——同一批文件在 vendor/ 里已经有一份
+ * （裸包是无条件落盘的），实测重复 3.7 MB。
+ *
+ * @param rootDir 项目的 node_modules。
+ * @param closure 预先算好的子进程闭包；不传则现算。
+ * @returns 需要留在磁盘上的包名（作用域包带前缀，裸包不带）。
+ */
+export function diskOnlyPackages(rootDir: string, closure?: ReadonlySet<string>): Set<string> {
+  const names = new Set<string>()
+  // 命中 NEVER_EMBED_PREFIXES 的包一律落盘，理由见该常量的注释。
+  for (const name of readdirSync(rootDir)) {
+    if (!name.startsWith('@')) {
+      if (existsSync(join(rootDir, name, 'package.json')))
+        names.add(name)
+      continue
+    }
+    for (const scoped of readdirSync(join(rootDir, name))) {
+      const qualified = `${name}/${scoped}`
+      if (isNeverEmbed(qualified) && existsSync(join(rootDir, name, scoped, 'package.json')))
+        names.add(qualified)
+    }
+  }
+  for (const name of DISK_ONLY) {
+    // 裸包在 node_modules 顶层，加了作用域前缀就找不到；作用域短名才需要补。
+    names.add(existsSync(join(rootDir, name, 'package.json'))
+      ? name
+      : SCOPED_PREFIX + name)
+  }
+  // 闭包里的包全部落盘：子进程按真实路径解析 import。闭包同时含作用域包与裸包。
+  for (const name of closure ?? subprocessClosure(rootDir))
+    names.add(name)
+  for (const name of NATIVE_LAZY_PACKAGES)
+    names.add(name)
+  return names
+}
+
+/** 从源码里抽出所有模块说明符：静态 import/export、动态 import()、createLazyRequire()。 */
+function specifiersOf(code: string): string[] {
+  const found: string[] = []
+  const patterns = [
+    /(?:^|\n)\s*(?:import|export)[^'"]*?from\s*['"]([^'"]+)['"]/g,
+    /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g,
+    /\bcreateLazyRequire\s*\(\s*['"]([^'"]+)['"]/g,
+  ]
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null = pattern.exec(code)
+    while (match !== null) {
+      const specifier = match[1]
+      if (specifier !== undefined)
+        found.push(specifier)
+      match = pattern.exec(code)
+    }
+  }
+  return found
+}
+
+/** 把说明符解析成磁盘文件；裸包名按 exports/main 映射。 */
+function resolveSpecifier(specifier: string, fromFile: string, rootDir: string): string | undefined {
+  if (specifier.startsWith('.')) {
+    const base = resolve(dirname(fromFile), specifier)
+    for (const candidate of [
+      base,
+      `${base}.js`,
+      join(base, 'index.js'),
+    ]) {
+      if (existsSync(candidate))
+        return candidate
+    }
+    return undefined
+  }
+  if (specifier.startsWith('node:'))
+    return undefined
+  const segments = specifier.split('/')
+  const packageName = specifier.startsWith('@')
+    ? segments.slice(0, 2).join('/')
+    : (segments[0] as string)
+  const subpath = specifier.slice(packageName.length)
+  const packageDir = join(rootDir, ...packageName.split('/'))
+  const manifestPath = join(packageDir, 'package.json')
+  if (!existsSync(manifestPath))
+    return undefined
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as {
+    exports?: Record<string, string | Record<string, string>>
+    main?: string
+  }
+  const entry = subpath === ''
+    ? manifest.exports?.['.'] ?? manifest.main ?? 'index.js'
+    : manifest.exports?.[`.${subpath}`]
+  // 条件导出里没有 default 的包（例如 koffi 只有 import/require），
+  // 任取一个已声明的目标即可——这里只用来继续遍历依赖，不决定运行期解析。
+  const target = typeof entry === 'string'
+    ? entry
+    : entry?.default ?? entry?.import ?? entry?.require ?? entry?.node
+  return target === undefined
+    ? undefined
+    : join(packageDir, target)
+}
+
+/**
+ * 收集子进程入口的真实依赖闭包（包名集合）。
+ *
+ * 关键：按**源码里真实出现的 import** 走，而不是按 package.json 的 dependencies。
+ * 后者会把大量只给宿主用、子进程根本 import 不到的包也算进来
+ * （实测声明闭包 45 个包，真实闭包只有 15 个）。
+ * @param rootDir 项目的 node_modules。
+ * @returns 需要留在磁盘上的包名（含作用域前缀）。
+ */
+export function subprocessClosure(rootDir: string): Set<string> {
+  const packages = new Set<string>()
+  const visited = new Set<string>()
+  const walk = (file: string): void => {
+    if (visited.has(file) || !existsSync(file))
+      return
+    visited.add(file)
+    let code: string
+    try {
+      code = readFileSync(file, 'utf8')
+    }
+    catch {
+      return
+    }
+    for (const specifier of specifiersOf(code)) {
+      const next = resolveSpecifier(specifier, file, rootDir)
+      if (next === undefined)
+        continue
+      // 相对路径不是包，只有裸包名才计入磁盘保留集。
+      if (!specifier.startsWith('.') && !specifier.startsWith('node:')) {
+        const segments = specifier.split('/')
+        const packageName = specifier.startsWith('@')
+          ? segments.slice(0, 2).join('/')
+          : (segments[0] as string)
+        packages.add(packageName)
+      }
+      walk(next)
+    }
+  }
+  for (const entry of SUBPROCESS_ENTRIES)
+    walk(join(rootDir, ...entry.split('/')))
+  return packages
 }
