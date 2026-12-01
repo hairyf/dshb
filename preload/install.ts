@@ -6,9 +6,9 @@
 // 这里把「安装目录」和「纯路径探测解析器」挂到 globalThis，供 module-loader 补丁使用。
 //
 // 源码模式下本文件不做任何事：裸包名本来就能正常解析。
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, delimiter as pathDelimiter } from 'node:path'
+import { dirname, join, delimiter as pathDelimiter, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BUILTIN_PLUGINS as registryBuiltins, LAZY_MODULES as registryLazy } from './generated/builtin-plugins.ts'
 
@@ -45,6 +45,39 @@ if (isSourceMode) {
   globalThis.__DSH_PRELOAD__ = join(import.meta.dir, 'index.ts')
 }
 
+/**
+ * 保证 exe 同目录有一个规范的 node_modules 链接指向 vendor。
+ *
+ * npm/bun 打包会无条件丢弃名为 node_modules 的目录，所以发布包里资源目录只能叫
+ * vendor。但 Node 的模块解析链只认 node_modules：名字不对时
+ * createRequire().resolve() 与 cordis loader 的 resolveSync 会静默落空，
+ * dsh-client-modules 的 locatePkgJson() 返回 undefined，客户端模块清单变空——
+ * 页面照常 200，浏览器端一个模块都不加载，日志里没有任何错误。
+ *
+ * 所以每次启动都重建这个链接（不是只建一次：目录可能被清理，链接也可能被换成
+ * 真实目录）。Windows 用 junction（不需要特权），POSIX 用目录符号链接。
+ * 只动链接，绝不动 vendor 本身；遇到同名真实目录（不是链接）时保持原样。
+ * @param binaryDir exe 所在目录。
+ */
+function ensureCanonicalModulesLink(binaryDir: string): void {
+  const target = resolve(binaryDir, 'vendor')
+  const link = resolve(binaryDir, 'node_modules')
+  if (!existsSync(join(target, '@deepseek-ai', 'dsh', 'package.json')))
+    return
+  try {
+    const existing = lstatSync(link)
+    if (!existing.isSymbolicLink())
+      return
+    rmSync(link, { recursive: true, force: true })
+  }
+  catch {}
+  try {
+    mkdirSync(dirname(link), { recursive: true })
+    symlinkSync(target, link, 'junction')
+  }
+  catch {}
+}
+
 if (!isSourceMode) {
   /** 调试开关：设置 DSH_BUN_DEBUG=1 打印解析轨迹。 */
   const debug = process.env.DSH_BUN_DEBUG === '1'
@@ -54,12 +87,9 @@ if (!isSourceMode) {
   // 先看 exe 同目录有没有真包，没有就退回虚拟根——readFileSync / statSync /
   // createRequire().resolve() 在虚拟根上都能工作，realpath 由 preload/realpath.ts 兜住。
   const embeddedRoot = fileURLToPath(new URL('./node_modules', import.meta.url))
-  // 两个名字都认。发布包里资源目录只能叫 vendor（npm/bun 打包无条件排除名字是
-  // node_modules 的目录），但 Node 的解析链只认 node_modules —— 名字不对时
-  // createRequire().resolve() 与 cordis loader 的 resolveSync 会静默落空，
-  // 客户端模块清单变空，页面照常打开却一个模块都不加载。启动器会在 spawn 之前
-  // 把 vendor 改回 node_modules，这里对两种布局都兼容。
   const binaryDir = dirname(process.execPath)
+  ensureCanonicalModulesLink(binaryDir)
+  // 链接建好之后两个名字都认：优先 node_modules（规范名），退回 vendor。
   const diskRoot = [
     join(binaryDir, 'node_modules'),
     join(binaryDir, 'vendor'),

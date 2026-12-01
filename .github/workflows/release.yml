@@ -54,9 +54,14 @@ jobs:
         run: |
           set -euo pipefail
           slug="${{ matrix.slug }}"
-          if [[ "$slug" == win32-* ]]; then bin="packages/$slug/dist/dsh.exe"; else bin="packages/$slug/dist/dsh"; fi
-          test -f "$bin" || { echo "missing $bin"; exit 1; }
-          "$bin" --version
+          if [[ "$slug" == win32-* ]]; then bin="dsh.exe"; else bin="dsh"; fi
+          test -f "packages/$slug/dist/$bin" || { echo "missing packages/$slug/dist/$bin"; exit 1; }
+          # 在副本里跑：二进制启动时会在自己目录里建 node_modules 联接，
+          # 直接跑会把这个联接留在待上传的产物里。
+          tmp="$(mktemp -d)"
+          cp -R "packages/$slug/dist/." "$tmp/"
+          "$tmp/$bin" --version
+          rm -rf "$tmp"
 
       # 用单个目录作为 path：多路径上传会保留各自的相对路径，
       # 下载后变成 packages/pkg-<slug>/packages/<slug>/... 多一层，打包就打空了。
