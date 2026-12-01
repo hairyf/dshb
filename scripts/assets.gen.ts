@@ -129,7 +129,9 @@ export const NATIVE_LAZY_PACKAGES: ReadonlySet<string> = new Set([
   // koffi 的平台包：子进程里的 runner-launch 用 createLazyRequire("koffi") 加载它，
   // 而磁盘上的 koffi 走的是动态查找 @koromix/koffi-<platform>/<triplet>/koffi.node。
   // 少了这个目录，沙箱相关工具在子进程里会报找不到原生绑定。
-  `@koromix/koffi-${process.platform === 'win32' ? 'win32' : process.platform}-${process.arch}`,
+  `@koromix/koffi-${process.platform === 'win32'
+    ? 'win32'
+    : process.platform}-${process.arch}`,
 ])
 
 /**
