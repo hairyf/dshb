@@ -1,6 +1,6 @@
 {
   "name": "@dshb/win32-arm64",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "dshb prebuilt distribution for win32-arm64",
   "license": "MIT",
   "repository": {

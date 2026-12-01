@@ -1,6 +1,6 @@
 {
   "name": "@dshb/linux-x64",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "dshb prebuilt distribution for linux-x64",
   "license": "MIT",
   "repository": {
