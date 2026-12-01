@@ -376,7 +376,9 @@ if (import.meta.main) {
     //
     // 例外是「已经内联进 exe 的 lib 代码」——磁盘上那份是逐字节的重复。
     // 子进程闭包里的包不能动：它们会被真实进程按绝对路径 import。
-    const bundled = closure.has(qualified) ? EMPTY_SET : bundledInputs()
+    const bundled = closure.has(qualified)
+      ? EMPTY_SET
+      : bundledInputs()
     const kept = collect(packageDir).filter((relativePath) => {
       if (bundled.size === 0 || !/^lib\/.+\.(?:js|mjs|cjs)$/.test(relativePath))
         return true
