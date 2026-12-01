@@ -103,6 +103,8 @@ dist\dsh.exe web --port 3080
 | `DSH_BUN_INSTALL_ROOT` | `string` | 自动探测 | 覆盖安装根目录（默认取 exe 同级 `vendor/`，缺失时回退至嵌入根） |
 | `BUN_BE_BUN` | `'1'` | 未设置 | 由各 spawn 点显式注入子进程环境，使 `dsh.exe` 以 Bun 运行时身份执行脚本 |
 
+编译产物的两个 Bun 专属自动加载被**显式关闭**（`compile.autoloadBunfig` / `autoloadDotenv`）：不读当前目录的 `bunfig.toml`（否则任何项目的 `preload` 都会注入进我们的 CLI），也不读当前目录的 `.env`。官方 `dsh` 跑在 Node 上，这两件事都不做；需要环境变量请直接导出，或写进 profile 配置。
+
 ## Benchmark
 
 运行 `bun run benchmark` 可测量当前机器的冷启动、服务启动、空闲内存、并发吞吐与分发体积（用于同机改前改后对比）。

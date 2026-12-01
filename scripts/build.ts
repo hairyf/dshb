@@ -143,7 +143,13 @@ if (import.meta.main) {
     // 引入「何时恢复 JIT」的时序耦合不值得。
     compile: {
       outfile: OUTFILE,
+      // 关掉两个「Bun 有、官方 Node 没有」的自动加载：
+      //   autoloadBunfig  会读取**当前目录**的 bunfig.toml 并执行其中的 preload——
+      //                   等于让任何项目往我们的 CLI 里注入代码（实测确实会跑）。
+      //   autoloadDotenv  会读取当前目录的 .env。官方 dsh 跑在 Node 上，两者都不做。
+      // 二者都影响启动期的行为一致性，不只是几毫秒的问题。
       autoloadBunfig: false,
+      autoloadDotenv: false,
       assets: EMBED_ASSETS
         ? [EMBED_STAGE]
         : [],
