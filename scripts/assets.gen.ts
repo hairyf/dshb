@@ -126,6 +126,10 @@ export const NATIVE_LAZY_PACKAGES: ReadonlySet<string> = new Set([
   // rgPath），二进制必须真实存在；平台包是可选依赖，同样不在闭包里。
   '@vscode/ripgrep',
   `@vscode/ripgrep-${process.platform}-${process.arch}`,
+  // koffi 的平台包：子进程里的 runner-launch 用 createLazyRequire("koffi") 加载它，
+  // 而磁盘上的 koffi 走的是动态查找 @koromix/koffi-<platform>/<triplet>/koffi.node。
+  // 少了这个目录，沙箱相关工具在子进程里会报找不到原生绑定。
+  `@koromix/koffi-${process.platform === 'win32' ? 'win32' : process.platform}-${process.arch}`,
 ])
 
 /**
