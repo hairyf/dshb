@@ -5,7 +5,7 @@
 //
 // 需要先 bun run build 产出平台包。没有产物时**默认失败**——静默跳过等于
 // 让 CI 空跑一遍还以为测过了。确实只想跑单元测试时设 DSHB_SKIP_E2E=1。
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -64,6 +64,8 @@ function prepareLayout(): { launcher: string, home?: string, cleanup?: () => voi
   mkdirSync(join(staging, 'node_modules', '@dshb'), { recursive: true })
   cpSync(join(ROOT, 'bin'), join(staging, 'bin'), { recursive: true })
   cpSync(join(ROOT, 'packages', SLUG), join(staging, 'node_modules', '@dshb', SLUG), { recursive: true })
+  // 依赖来自安装时的 node_modules：链接仓库里那一份，模拟真实安装。
+  symlinkSync(join(ROOT, 'node_modules', '@deepseek-ai'), join(staging, 'node_modules', '@deepseek-ai'), process.platform === 'win32' ? 'junction' : 'dir')
   return {
     launcher: join(staging, 'bin', 'dshb.mjs'),
     home: join(staging, 'home'),
