@@ -5,21 +5,26 @@
 [![License][license-src]][license-href]
 [![CI][ci-src]][ci-href]
 
-⚓ 将 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 运行在 [Bun](https://bun.sh)（JavaScriptCore）上，并打包为单可执行文件的运行时。
+> ⚠️ **这是一个测试向项目。** 目的只有两个：验证 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 能否跑在 [Bun](https://bun.sh)（JavaScriptCore）上，以及把这种移植做成可分发形态需要付出什么代价。
+>
+> 它不是官方发行版，不承诺稳定性、不承诺跟进上游版本、不承诺跨平台一致性。要用于生产，请用官方 `@deepseek-ai/dsh`。
 
-## Why?
+## 它做了什么
 
-上游 `dsh` 需要 Node.js 与 800 MB+ 的 `node_modules`。`dshb` 用一个自带运行时的可执行文件取代 Node，依赖仍由 npm 管理：
+把上游 `dsh` 的 CLI 与 328 个插件打包进一个自带运行时的可执行文件，让**运行期**不再需要 Node：
 
-- **零环境依赖**：目标机器无需安装 Node 或 Bun。唯一例外是 `dsh plugin`——它和官方 CLI 一样把参数转发给 `pnpm`，所以需要 `pnpm` 在 PATH 上，或在 profile 里配置 `pnpmCommand`。
-- **稳态更快**：二次启动、内存与并发吞吐全面优于官方 Node 运行时，磁盘占用约为其一半。
+- 可执行文件里是 Bun 运行时 + 打包后的全部 JS（128.5 MB）
+- 依赖树（LibreOffice 引擎、文档、源码、原生模块）仍由 **npm** 安装到你项目的 `node_modules`
+- 启动器把这份依赖的位置告诉可执行文件，原生模块按真实路径加载
+
+**所以「零环境依赖」是不成立的**：安装这一步需要 Node 与 npm（`npx` / `npm i -g` 都走 npm），只是运行、子进程、PTY、沙箱不再需要第二个 Node。
 
 ## Features
 
-- 🚀 **单文件分发**：宿主 CLI 与全部 328 个插件打进一个 128.5 MB 的可执行文件，依赖树不再随包复制
+- 🚀 **单文件运行**：宿主与全部插件打进一个 exe，运行时不需要 Node
 - 🧭 **参数原样透传**：`dshb web --port 3085` 等价于 `dsh web --port 3085`
-- 🙅 **子进程免 Node**：以 `BUN_BE_BUN=1` 复用 `dsh.exe` 自身执行子进程脚本（PTC worker、sandbox runner）
-- 👜 **跨平台预编译**：按 `os`/`cpu` 分发 `@dshb/<slug>` 平台包，`npx @dshb/dsh` 开箱即用
+- 🙅 **子进程免 Node**：以 `BUN_BE_BUN=1` 复用 exe 自身执行子进程脚本（PTC worker、sandbox runner）
+- 👜 **跨平台预编译**：按 `os`/`cpu` 分发 `@dshb/<slug>`，`npx @dshb/dsh` 开箱即用
 - 🔌 **补丁式兼容层**：上游升级只影响命中的补丁，失配即中断构建
 - 🩺 **成品强校验**：关键路径、发布清单、补丁匹配三项校验，任一不过直接失败
 
@@ -35,45 +40,32 @@
 ## Usage
 
 ```bash
-npx @dshb/dsh --help                      # 免安装
-npm i -g @dshb/dsh && dshb web            # 全局安装（dsh 命令同样可用）
-bun index.ts web --port 3085              # 源码模式
+npx @dshb/dsh --help                      # 免安装（仍由 npm 下载依赖）
+npm i -g @dshb/dsh && dshb web            # 全局安装
+bun index.ts web --port 3085              # 源码模式，走 bunfig.toml 的 preload
 ```
 
-`dshb` 与 `dsh` 都指向 `bin/dshb.mjs`：它按 `process.platform`/`process.arch` 找到 `@dshb/<slug>` 里的二进制并 exec。
+`dshb` 与 `dsh` 都指向 `bin/dshb.mjs`：它解析 `@dshb/<slug>` 的二进制与 `@deepseek-ai/dsh` 的安装位置，然后启动。
 
-### 构建
+## 构建
 
-`bun run build` 分四步（约 1.2 秒）：
+```bash
+bun run build        # 约 1.2 秒
+bun test             # 21 项，860 断言
+bun run benchmark    # 与官方 Node 同机对比
+```
 
-1. **平台清单** — 生成 `packages/<slug>/package.json` 与主包 `optionalDependencies`
-2. **内置插件注册表** — 把全部插件写成 `preload/generated/builtin-plugins.ts`
-3. **补丁自检** — 逐条校验补丁仍能命中上游源码与真实包路径，失配即中断
-4. **编译并入包** — 打包 JS 后移入 `packages/<slug>/dist/`，仓库根不留产物
-
-产出合计 **128.5 MB**：
+四步：平台清单 → 内置插件注册表 → 补丁自检 → 编译并入包。产物只有一个文件：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | ---: |
 | `dist/dsh.exe`（POSIX 为 `dist/dsh`） | Bun 运行时 + 打包后的全部 JS | 128.5 MB |
 
-> 依赖树**不在发布包里**：LibreOffice 引擎、文档、源码、原生模块都由 npm 装进项目根 `node_modules`，启动器把该路径通过 `DSH_BUN_INSTALL_ROOT` 交给可执行文件。这一步把分发体积从 487 MB 压到 128.5 MB，构建从 129 s 降到 1.2 s。
+发布包里没有 `node_modules`、没有 `vendor`：依赖由 npm 装到使用者项目里。
 
-## Environment Variables
+## 基准
 
-| 变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `DSH_BUN_DEBUG` | 未设置 | 打印裸包名解析轨迹、子进程解析结果与 runner stderr |
-| `DSH_BUN_INSTALL_ROOT` | 自动探测 | 覆盖安装根目录（默认 exe 同级 `node_modules`；启动器会传入项目根依赖树的位置） |
-| `BUN_BE_BUN` | 未设置 | 各 spawn 点显式注入，使 `dsh.exe` 以 Bun 身份执行脚本 |
-
-产物的两个 Bun 专属自动加载被显式关闭：不读当前目录的 `bunfig.toml`（否则任何项目的 `preload` 都能注入我们的进程）、也不读当前目录的 `.env`。官方 `dsh` 跑在 Node 上，两件事都不做。
-
-## Benchmark
-
-同机、同一测量脚本（`bun run benchmark`），官方用 Node v24.21.0 跑 `@deepseek-ai/dsh`：
-
-三次取样（同机，取中位数）：
+同机、同一测量脚本（`bun run benchmark`），官方用 Node v24.21.0 跑 `@deepseek-ai/dsh`，各 5 次取中位数：
 
 | 指标 | dshb | 官方 Node | 差异 |
 | --- | ---: | ---: | --- |
@@ -85,26 +77,17 @@ bun index.ts web --port 3085              # 源码模式
 | 并发吞吐（200 并发） | **1490 req/s** | 1198 req/s | 高 24% |
 | 分发体积 | **128.5 MB** | 832 MB + Node 运行时 | — |
 
-> 首次启动的波动很大（本机实测 3.6–5.0 s，取决于磁盘与首建 profile），其余指标同机重复测量误差在 ±5% 内。
+冷启动慢在「把 15.7 MB 插件 bundle 解析一遍」：实测把插件注册表换成空壳后同一个 exe 只要 63 ms。首次启动反而快 3.25 s，因为不再随包复制几百 MB 的依赖树。
 
-**冷启动为什么慢 170 ms**：单文件编译把 328 个插件并进一个 15.7 MB 的 bundle，JSC 每次启动都要解析它；Node 则按需 `mmap` 真正 import 的那几个文件。实测把插件注册表换成空壳后，同一个 exe 的 `--version` 只要 **63 ms**。
+## 环境变量
 
-**首次启动反而快 3.25 s**：依赖不再随包复制，profile 初始化少了几百 MB 的目录遍历与校验；二次启动也比官方快 28%。
-
-> 这条差距会随「单文件」这个前提消失而消失：一旦允许把插件目录散落磁盘，冷启动立刻追平甚至反超。
-
-### 试过但用不了的构建选项
-
-数值不重要，结论重要——避免重复测量。
-
-| 选项 | 结果 | 放弃原因 |
+| 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `--aot` | 冷启动 24 ms | 产物不再包含 Bun 命令行，`BUN_BE_BUN` 退出 70，全部子进程工具失效 |
-| `--bytecode` | 文档称快 2–4 倍 | 不支持顶层 await；删掉死分支后仍生成失败，且产物涨到 174 MB、启动即报错 |
-| `--splitting` | 文档称可代码分割 | 空操作：产物、chunk 数、文件数都不变 |
-| `--trim` | 106 MB | 移除 Bun 命令行 → `BUN_BE_BUN` 失效；放开 `allow:["run"]` 后反弹到 151 MB |
-| `minify.identifiers` | 体积更小 | `dsh-api-gateway` 用 `Function.prototype.toString` 提取形参名做 RPC 绑定，改名即失效 |
-| `compile.jitPolicy` | 247 → 230 ms | 落在噪声里，且交互后必须调回默认值，收益随即消失 |
+| `DSH_BUN_DEBUG` | 未设置 | 打印裸包名解析轨迹、子进程解析结果与 runner stderr |
+| `DSH_BUN_INSTALL_ROOT` | 自动探测 | 覆盖依赖树位置（默认 exe 同级 `node_modules`；启动器会传入项目根依赖树的位置） |
+| `BUN_BE_BUN` | 未设置 | 各 spawn 点显式注入，使 exe 以 Bun 身份执行脚本 |
+
+产物的两个 Bun 专属自动加载被显式关闭：不读当前目录的 `bunfig.toml`、不读 `.env`。官方 `dsh` 跑在 Node 上，两件事都不做。
 
 ## 实现要点
 
@@ -114,82 +97,36 @@ bun index.ts web --port 3085              # 源码模式
 ### 1. 什么进 exe，什么留在 npm
 
 - **进 exe**：全部 JS——宿主、328 个插件、预加载补丁层。`import.meta.url` 在编译产物里指向虚拟根 `B:/~BUN`，插件与宿主因此共享同一份模块实例。
-- **留在 npm**：LibreOffice 引擎、文档、源码、原生模块（node-pty、sherpa、ripgrep、koffi、sharp）。它们按真实路径加载，必须躺在磁盘上。
-- **不复制到发布包**：启动器解析 `@deepseek-ai/dsh` 的位置，把项目根的 `node_modules` 经 `DSH_BUN_INSTALL_ROOT` 传给可执行文件；后者优先用它，没有才退回 exe 同级目录。
+- **留在 npm**：LibreOffice 引擎、文档、源码、原生模块（node-pty、sherpa、ripgrep、koffi、sharp），它们按真实路径加载。
+- **不复制进发布包**：启动器解析 `@deepseek-ai/dsh` 的位置，把项目根 `node_modules` 经 `DSH_BUN_INSTALL_ROOT` 传给可执行文件。这一步把分发体积从 487 MB 压到 128.5 MB、构建从 129 s 降到 1.2 s。
 
-**为什么 JS 必须打进 exe**：`bun build --compile` 的产物只解析「打进 exe 的模块图」。一旦某个模块从磁盘加载，它自己的裸包名导入就不再走 Node 的 node_modules 查找——实测报 `Cannot find module '@deepseek-ai/dsh-app-boot'`，且在 exe 同级放 `node_modules`、建 junction、用 `createRequire`、用 `Bun.plugin` 的 `onResolve` 接管都无效。这也是依赖树能留在 npm、而 JS 必须内联的原因。
+**为什么 JS 必须内联**：`bun build --compile` 的产物只解析「打进 exe 的模块图」。一旦某个模块从磁盘加载，它自己的裸包名导入就不再走 node_modules 查找——实测报 `Cannot find module "@deepseek-ai/dsh-app-boot"`，且在 exe 同级放 `node_modules`、建 junction、用 `createRequire`、用 `Bun.plugin` 的 `onResolve` 接管都无效。
 
-### 2. 什么进 exe，什么留在磁盘
-
-- **进 exe**：全部 JS 逻辑（宿主 + 328 个插件）。`import.meta.url` 在编译产物里指向虚拟根 `B:/~BUN`，从磁盘加载会导致插件与宿主各持一份 `@deepseek-ai/cordis`，服务注册直接崩。
-- **留磁盘**：`@deepseek-ai/*` 整包保留——文档、包根 `README.md`、`src/` 与 `.ts` 源码全在。`dsh-doc` 技能的查找顺序就是「先读 README，再读源码」，而 AI 用的 `pwsh`、`bash`、`grep` 都是真实进程，读不到 exe 里的虚拟文件。
-- **已内联的 `lib/*.js` 会删掉**：编译期 metafile 明确列出哪些文件进了 bundle（432 个 / 13.6 MB），它们在磁盘上是逐字节的重复。判定依据是 metafile 而不是「lib 一律算数」，子进程闭包里的包一律不动——真实进程按绝对路径 import 它们。
-- **嵌入暂存区当前为空**：`compile.assets` 机制保留（`preload/virtual-stream.ts` 为虚拟路径补 `createReadStream`），但按上述策略已没有需要嵌入的文件。
-
-这条策略是从三次事故里换来的：按扩展名挑拣时，`docs/` 被剪掉导致 `dsh-doc` 找不到资料、包根 `README.md` 被剪掉导致技能第一步落空、`lib/devtools` 被剪掉导致 inspector 面板资源全 404——三次构建与测试都是绿的。
-
-### 3. 补丁层
+### 2. 补丁层
 
 - **单表复用**：`preload/patches/index.ts` 的声明顺序即优先级（宽 filter 置底），同一张表用于源码（`Bun.plugin`）、构建（`Bun.build`）与磁盘文件预处理。
-- **幂等**：补丁可能对同一文件应用多次，注入的辅助声明必须去重——否则文件被独立加载时报 `has already been declared`（打包时因模块作用域隔离看不出来）。
-- **子进程**：`BUN_BE_BUN=1` **只注入子进程**，设到主进程会改变写文件语义，profile 写入直接 `EPERM`。
-- **原生模块路径**：`node-pty` 由 node-gyp-build 在安装时把绝对路径写死进 `lib/utils.js`，发布后必然报 `error code: 126`；改为按 `__DSH_INSTALL_ROOT__` 定位 `prebuilds/<platform>/`。
+- **幂等**：补丁可能对同一文件应用多次，注入的辅助声明必须去重，否则文件被独立加载时报 `has already been declared`。
+- **子进程**：`BUN_BE_BUN=1` 只注入子进程，设到主进程会改变写文件语义，profile 写入直接 `EPERM`。
+- **校验**：每条补丁声明 `requires` 标记，上游改掉对应代码会在补丁自检里 MISS 并中断构建，而不是静默产出坏包。
 
-### 4. 构建期强校验
+### 3. 构建选项实测（Bun 1.4.6 canary）
 
-| 校验 | 失败表现 |
-| --- | --- |
-| 补丁匹配（`scripts/checks.ts`） | 上游改语句形状 → `MISS`，构建中止 |
-| 成品关键路径（8 条） | 文档、`src/bin.ts`、`README.md`、清单、`rg.exe`、`sherpa-onnx.node`、`node-pty` 原生模块、inspector devtools 缺一个即中止 |
-| 引擎体积 | 引擎包不存在或小于 50 MB 即中止（Linux 的包名带 libc 后缀，靠拼字符串必错） |
-| 发布清单 | `bun pm pack --dry-run` 与实际 `dist/` 逐文件比对，多一个少一个都中止 |
+| 选项 | 结果 | 结论 |
+| --- | --- | --- |
+| `minify: { whitespace, syntax }` | 128.5 MB | 采用 |
+| `minify: true`（含 identifiers） | 124.6 MB | 放弃：`dsh-api-gateway` 用 `Function.prototype.toString` 取形参名做 RPC 绑定 |
+| `bytecode: true` | 构建失败 | 放弃：上游有顶层 await，字节码编译器拒绝生成 |
+| `trim`（`compile.trim`） | 最小包 153→87.8 MB，本项目 128.5 MB 不变 | 放弃：产物没有可裁部分 |
+| `--aot` | 产物不含 Bun 命令行 | 放弃：`BUN_BE_BUN` 退出 70，子进程工具全失效 |
 
-最后一项针对的是一类特殊问题：本地跑的是 `dist/`，用户装的是 tarball，两者不一致时**所有测试都还是绿的**。已经踩过一次——`dsh-app-boot` 自带的 `node_modules/ajv` 在 `dist/` 里，却被 `npm pack` 无条件丢弃。
+### 4. 已知限制
+
+- 依赖 Bun 1.4.x 的实验特性，上游或 Bun 升级都可能让补丁失配。
+- 冷启动比官方 Node 慢约 170 ms（见基准）。
+- 平台覆盖按 `os`/`cpu` 分发，但只在 win32-x64 上做过人工验收。
+- 这是测试向项目，不提供支持承诺。
 
 </details>
-
-## 已验证功能
-
-以下能力均在编译产物上实测通过：
-
-| 模块 | 验证内容 |
-| --- | --- |
-| **Profile** | 内置 `web`、`headless` 的 `--dump-config` 退出 0 且无 bundle 解析失败；`dsh headless --help` 退出 0、stderr 空；`tui`/`rescue` 不随包发布，报 `profile "tui" does not exist`，与源码模式逐字一致 |
-| **CLI** | `--version` / `--help` / `plugin --help` / `--dump-config-schema` 与源码模式一致 |
-| **Web UI** | token 交换 303、首页 200（46 KB）、`entries` 非空、客户端模块 200 |
-| **终端** | `node-pty` 真实 PTY 会话可用 |
-| **命令执行** | `pwsh` 在 Windows ACL 沙箱内正常执行 |
-| **PTC 代码执行** | `run_code` 成功执行 TypeScript 程序 |
-| **Office** | `docx` → `PDF` → `PNG` 转换及中文渲染正常 |
-| **发布产物** | tarball 解压后直接运行：`--version`、Web 启动、页面与客户端模块均正常 |
-
-## 已知限制
-
-- **冷启动慢于 Node**：256 ms vs 102 ms，源于单文件要解析 15.7 MB JS；稳态反超（见 [Benchmark](#benchmark)）。
-- **不能用 AOT / 字节码**：两者都会移除或破坏 `BUN_BE_BUN`，使全部子进程工具失效。
-- **不支持 HMR**：JSC 没有可替换的 ESM 模块缓存，插件降级为仅加载不监听。
-- **平台差异**：不分发 `libreoffice-kit-wasm`（用当前平台原生引擎）；Windows 无 `node-addon-system` 平台包；不支持 musl。
-- **macOS 未签名公证**：首次运行触发 Gatekeeper（「右键 → 打开」或 `xattr -d com.apple.quarantine`）。自行签名需带 `com.apple.security.cs.allow-jit`，否则 JIT 被拒、`dsh` 起不来。
-
-## Development
-
-```bash
-bun install            # 安装依赖
-bun run build          # 构建到 packages/<slug>/dist/
-bun test               # 单元 + 端到端（需先 build）
-bun run lint           # ESLint
-bun run typecheck      # bun check
-bun run benchmark      # 性能基线（需先 build）
-bun run check:patches  # 补丁匹配自检
-```
-
-升级上游 `dsh` 后先跑 `check:patches`：出现 `MISS`（命中 0 次）或 `SHADOW`（钩子被覆盖）时需要同步调整补丁。`bun run build` 内置同一自检，失败会直接中止。
-
-## Credits
-
-* [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) —— 上游运行时项目
-* [Bun](https://bun.sh) —— JavaScriptCore 运行时与单文件编译工具链
-* 文档结构参考自 [esno](https://github.com/antfu/esno)、[oxrun](https://github.com/tmg0/oxrun) 与 [swrun](https://github.com/hairyf/swrun)
 
 ## License
 
