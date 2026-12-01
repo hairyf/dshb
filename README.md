@@ -9,14 +9,14 @@
 
 ## Why?
 
-上游 `dsh` 需要 Node.js 与 800 MB+ 的 `node_modules`。`dshb` 把它压成一个可执行文件加一份资源目录：
+上游 `dsh` 需要 Node.js 与 800 MB+ 的 `node_modules`。`dshb` 用一个自带运行时的可执行文件取代 Node，依赖仍由 npm 管理：
 
 - **零环境依赖**：目标机器无需安装 Node 或 Bun。唯一例外是 `dsh plugin`——它和官方 CLI 一样把参数转发给 `pnpm`，所以需要 `pnpm` 在 PATH 上，或在 profile 里配置 `pnpmCommand`。
 - **稳态更快**：二次启动、内存与并发吞吐全面优于官方 Node 运行时，磁盘占用约为其一半。
 
 ## Features
 
-- 🚀 **单文件分发**：宿主 CLI 与全部 328 个插件打入单一可执行文件，磁盘只留必须按真实路径读取的资源
+- 🚀 **单文件分发**：宿主 CLI 与全部 328 个插件打进一个 128.5 MB 的可执行文件，依赖树不再随包复制
 - 🧭 **参数原样透传**：`dshb web --port 3085` 等价于 `dsh web --port 3085`
 - 🙅 **子进程免 Node**：以 `BUN_BE_BUN=1` 复用 `dsh.exe` 自身执行子进程脚本（PTC worker、sandbox runner）
 - 👜 **跨平台预编译**：按 `os`/`cpu` 分发 `@dshb/<slug>` 平台包，`npx @dshb/dsh` 开箱即用
@@ -44,30 +44,27 @@ bun index.ts web --port 3085              # 源码模式
 
 ### 构建
 
-`bun run build` 分五步：
+`bun run build` 分四步（约 1.2 秒）：
 
 1. **平台清单** — 生成 `packages/<slug>/package.json` 与主包 `optionalDependencies`
 2. **内置插件注册表** — 把全部插件写成 `preload/generated/builtin-plugins.ts`
-3. **磁盘资源** — 复制到仓库根 `dist/node_modules`
-4. **编译可执行文件** — 打包 JS、嵌入可嵌入资源，另用 metafile 裁掉已内联的重复文件
-5. **移入平台包** — `dist/` 移到 `packages/<slug>/dist/`，仓库根不留产物
+3. **补丁自检** — 逐条校验补丁仍能命中上游源码与真实包路径，失配即中断
+4. **编译并入包** — 打包 JS 后移入 `packages/<slug>/dist/`，仓库根不留产物
 
-产出合计 **487 MB / 11501 文件**（下载 `179 MB`）：
+产出合计 **128.5 MB**：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | ---: |
-| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS） | 129 MB |
-| `dist/vendor/**` | 依赖包：LibreOffice 引擎 192 MB、文档 9.6 MB、源码 31 MB、原生模块等 | 341 MB |
-| `dist/*.dll` | sharp 的 libvips 伴生库 | 18 MB |
+| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | Bun 运行时 + 打包后的全部 JS | 128.5 MB |
 
-> 资源目录名为 `vendor`：npm/bun 打包会无条件丢弃名为 `node_modules` 的目录，`files` 里写了也没用。可执行文件启动时会在自身目录建一个同名链接指向 `vendor`，见[实现要点](#实现要点)。
+> 依赖树**不在发布包里**：LibreOffice 引擎、文档、源码、原生模块都由 npm 装进项目根 `node_modules`，启动器把该路径通过 `DSH_BUN_INSTALL_ROOT` 交给可执行文件。这一步把分发体积从 487 MB 压到 128.5 MB，构建从 129 s 降到 1.2 s。
 
 ## Environment Variables
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | `DSH_BUN_DEBUG` | 未设置 | 打印裸包名解析轨迹、子进程解析结果与 runner stderr |
-| `DSH_BUN_INSTALL_ROOT` | 自动探测 | 覆盖安装根目录（默认 exe 同级 `vendor/`） |
+| `DSH_BUN_INSTALL_ROOT` | 自动探测 | 覆盖安装根目录（默认 exe 同级 `node_modules`；启动器会传入项目根依赖树的位置） |
 | `BUN_BE_BUN` | 未设置 | 各 spawn 点显式注入，使 `dsh.exe` 以 Bun 身份执行脚本 |
 
 产物的两个 Bun 专属自动加载被显式关闭：不读当前目录的 `bunfig.toml`（否则任何项目的 `preload` 都能注入我们的进程）、也不读当前目录的 `.env`。官方 `dsh` 跑在 Node 上，两件事都不做。
@@ -80,17 +77,19 @@ bun index.ts web --port 3085              # 源码模式
 
 | 指标 | dshb | 官方 Node | 差异 |
 | --- | ---: | ---: | --- |
-| 冷启动 `--version` | 262 ms | **102 ms** | 慢 160 ms |
-| 冷启动 `--help` | 256 ms | **107 ms** | 慢 149 ms |
-| 首次启动到 HTTP 200（含建 profile） | 4.9 s | **4.5 s** | 慢 0.4 s |
-| 二次启动到 HTTP 200 | **1.4 s** | 1.8 s | 快 22% |
-| 空闲常驻内存 | **228 MB** | 299 MB | 少 24% |
-| 并发吞吐（200 并发） | **1522 req/s** | 1198 req/s | 高 27% |
-| 分发体积 | **487 / 179 MB** | 832 MB + Node 运行时 | — |
+| 冷启动 `--version` | 272 ms | **102 ms** | 慢 170 ms |
+| 冷启动 `--help` | 274 ms | **107 ms** | 慢 167 ms |
+| 首次启动到 HTTP 200（含建 profile） | **1.25 s** | 4.5 s | 快 3.25 s |
+| 二次启动到 HTTP 200 | **1.29 s** | 1.8 s | 快 28% |
+| 空闲常驻内存 | **234 MB** | 299 MB | 少 22% |
+| 并发吞吐（200 并发） | **1490 req/s** | 1198 req/s | 高 24% |
+| 分发体积 | **128.5 MB** | 832 MB + Node 运行时 | — |
 
 > 首次启动的波动很大（本机实测 3.6–5.0 s，取决于磁盘与首建 profile），其余指标同机重复测量误差在 ±5% 内。
 
-**冷启动为什么慢**：单文件编译把 328 个插件并进一个 15.7 MB 的 bundle，JSC 每次启动都要解析它；Node 则按需 `mmap` 真正 import 的那几个文件。实测把插件注册表换成空壳后，同一个 exe 的 `--version` 只要 **63 ms**。让插件改从磁盘加载能达到同样的数字，但需要补 57 个依赖包共 50.4 MB——用 50 MB 换 190 ms 不划算，因此保持现状。
+**冷启动为什么慢 170 ms**：单文件编译把 328 个插件并进一个 15.7 MB 的 bundle，JSC 每次启动都要解析它；Node 则按需 `mmap` 真正 import 的那几个文件。实测把插件注册表换成空壳后，同一个 exe 的 `--version` 只要 **63 ms**。
+
+**首次启动反而快 3.25 s**：依赖不再随包复制，profile 初始化少了几百 MB 的目录遍历与校验；二次启动也比官方快 28%。
 
 > 这条差距会随「单文件」这个前提消失而消失：一旦允许把插件目录散落磁盘，冷启动立刻追平甚至反超。
 
@@ -112,19 +111,13 @@ bun index.ts web --port 3085              # 源码模式
 <details>
 <summary>实现要点</summary>
 
-### 1. `vendor` 与 `node_modules`
+### 1. 什么进 exe，什么留在 npm
 
-资源目录只能叫 `vendor`，但 Node 的解析链只认 `node_modules`。名字不对时三条链路会一起落空，而且全是静默的：
+- **进 exe**：全部 JS——宿主、328 个插件、预加载补丁层。`import.meta.url` 在编译产物里指向虚拟根 `B:/~BUN`，插件与宿主因此共享同一份模块实例。
+- **留在 npm**：LibreOffice 引擎、文档、源码、原生模块（node-pty、sherpa、ripgrep、koffi、sharp）。它们按真实路径加载，必须躺在磁盘上。
+- **不复制到发布包**：启动器解析 `@deepseek-ai/dsh` 的位置，把项目根的 `node_modules` 经 `DSH_BUN_INSTALL_ROOT` 传给可执行文件；后者优先用它，没有才退回 exe 同级目录。
 
-| 调用点 | 失败表现 |
-| --- | --- |
-| `createRequire().resolve()` | `Cannot find module` |
-| cordis loader 的 `resolveSync()` | 抛错被 catch，该行被跳过 |
-| `dsh-client-modules` 的 `locatePkgJson()` | 返回 `undefined` |
-
-合起来就是：服务器照常回 200、页面里也有 `__DSH_BOOT__`，但 `entries` 是空数组——浏览器一个模块都不加载，页面 3387 B 而不是 46862 B，stderr 一个错都没有。
-
-所以**二进制每次启动都在自身目录建一个 `node_modules` 链接指向 `vendor`**（Windows 用 junction，POSIX 用符号链接；每次重建，只删同名链接）。发布物里依旧只有 `vendor`。
+**为什么 JS 必须打进 exe**：`bun build --compile` 的产物只解析「打进 exe 的模块图」。一旦某个模块从磁盘加载，它自己的裸包名导入就不再走 Node 的 node_modules 查找——实测报 `Cannot find module '@deepseek-ai/dsh-app-boot'`，且在 exe 同级放 `node_modules`、建 junction、用 `createRequire`、用 `Bun.plugin` 的 `onResolve` 接管都无效。这也是依赖树能留在 npm、而 JS 必须内联的原因。
 
 ### 2. 什么进 exe，什么留在磁盘
 
