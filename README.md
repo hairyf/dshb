@@ -59,6 +59,8 @@ bun run benchmark    # 与官方 Node 同机对比
 | --- | --- | ---: |
 | `dist/dsh.exe`（POSIX 为 `dist/dsh`） | Bun 运行时 + 打包后的全部 JS | 128.5 MB |
 
+安装后实测（`npm i @dshb/dsh`，干净缓存）：`node_modules` 共 **762.4 MB**，其中 exe 128.5 MB、`@deepseek-ai` 依赖树 390.4 MB（含 LibreOffice 引擎 189.8 MB）、其余原生模块约 243.5 MB。**总占用比旧版的 487 MB 更大**——npm 装的是完整上游包（文档、源码、sourcemap 都在），而旧版只复制裁剪过的子集。换来的是构建 129 s → 1.2 s、首启 4.8 s → 1.25 s。
+
 发布包里没有 `node_modules`、没有 `vendor`：依赖由 npm 装到使用者项目里。
 
 ## 基准
@@ -73,7 +75,7 @@ bun run benchmark    # 与官方 Node 同机对比
 | 二次启动到 HTTP 200 | **1.29 s** | 1.8 s | 快 28% |
 | 空闲常驻内存 | **234 MB** | 299 MB | 少 22% |
 | 并发吞吐（200 并发） | **1490 req/s** | 1198 req/s | 高 24% |
-| 分发体积 | **128.5 MB** | 832 MB + Node 运行时 | — |
+| 安装后总占用 | **762.4 MB**（exe 128.5 + npm 依赖 633.9） | 832 MB + Node 运行时 | — |
 
 冷启动慢在「把 15.7 MB 插件 bundle 解析一遍」：实测把插件注册表换成空壳后同一个 exe 只要 63 ms。首次启动反而快 3.25 s，因为不再随包复制几百 MB 的依赖树。
 
