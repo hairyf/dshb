@@ -3,12 +3,46 @@
 // 只测量、不判定。数值随机器差异很大，用途是「同一台机器上改前改后对比」，
 // 以及确认打包没有引入数量级的退化。
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 
 const ROOT = join(import.meta.dir, '..')
 const IS_WINDOWS = process.platform === 'win32'
-const BINARY = join(ROOT, 'dist', `dsh${IS_WINDOWS ? '.exe' : ''}`)
+const FILE_NAME = `dsh${IS_WINDOWS ? '.exe' : ''}`
+// 构建产物最终被 package.platform.ts 移进 packages/<slug>/dist/，
+// 所以这里两个位置都要认：仓库根的临时 dist/，以及平台包里的成品。
+const SLUG = `${process.platform}-${process.arch}`
+const PACKAGED = [
+  join(ROOT, 'dist', FILE_NAME),
+  join(ROOT, 'packages', SLUG, 'dist', FILE_NAME),
+]
+  .find(candidate => existsSync(candidate))
+  ?? join(ROOT, 'packages', SLUG, 'dist', FILE_NAME)
+const BENCH_STAGE = join(tmpdir(), 'dshb-bench-stage')
+const STAGED = stageBinary()
+
+/**
+ * 把产物复制到临时目录再测。
+ *
+ * 产物若落在带完整性标签的目录里（例如本仓库在 Windows 上被标成 Low），
+ * 从那里启动的进程连自己的 profile 目录都建不了，量出来的是 EPERM 而不是性能。
+ * 复制一份到用户临时目录，既避开这个标签，也让每次基准都在干净副本上跑。
+ */
+function stageBinary(): string {
+  try {
+    rmSync(BENCH_STAGE, { recursive: true, force: true })
+    mkdirSync(BENCH_STAGE, { recursive: true })
+    cpSync(dirname(PACKAGED), join(BENCH_STAGE, 'dist'), { recursive: true })
+  }
+  catch {
+    return PACKAGED
+  }
+  const staged = join(BENCH_STAGE, 'dist', FILE_NAME)
+  return existsSync(staged)
+    ? staged
+    : PACKAGED
+}
 
 /** 一次服务测量的结果。 */
 export interface ServerSample {
@@ -47,6 +81,10 @@ export function directorySize(directory: string): number {
   const stack = [directory]
   while (stack.length > 0) {
     const current = stack.pop() as string
+    // 跳过符号链接/目录联接：二进制启动后会在自身目录建 node_modules 链接
+    // 指向 vendor，跟着走会把同一批文件算两遍。
+    if (lstatSync(current).isSymbolicLink())
+      continue
     const stat = statSync(current)
     if (stat.isDirectory()) {
       for (const child of readdirSync(current))
@@ -110,8 +148,12 @@ export function measureColdStart(command: string, args: readonly string[], runs 
 export function measureServer(command: string, args: readonly string[], requestCount = 200): Promise<ServerSample> {
   return new Promise((resolve, reject) => {
     const start = performance.now()
+    // 用基准自己的 home：继承来的 DSH_HOME 可能指向写不了的位置。
+    const home = join(BENCH_STAGE, 'home')
+    mkdirSync(home, { recursive: true })
     const child = spawn(command, [...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, DSH_HOME: home },
     })
     let settled = false
 
@@ -197,41 +239,52 @@ function toMb(bytes: number): number {
 }
 
 async function main(): Promise<void> {
-  if (!existsSync(BINARY)) {
-    console.error(`[benchmark] 找不到 ${BINARY}，先跑 bun run build`)
+  if (!existsSync(STAGED)) {
+    console.error(`[benchmark] 找不到 ${STAGED}，先跑 bun run build`)
     process.exit(1)
   }
 
-  const binaryMb = toMb(statSync(BINARY).size)
-  const modulesBytes = directorySize(join(ROOT, 'dist', 'node_modules'))
+  const binaryMb = toMb(statSync(STAGED).size)
+  const modulesBytes = directorySize(join(STAGED, '..', IS_WINDOWS ? 'vendor' : 'vendor'))
 
   console.log('=== dshb 性能基线 ===\n')
   console.log(`平台 ${process.platform}-${process.arch}，Bun ${Bun.version}\n`)
 
   console.log('[1/3] 冷启动（--version / --help，各 5 次取中位数）')
-  const versionMs = measureColdStart(BINARY, ['--version'])
-  const helpMs = measureColdStart(BINARY, ['--help'])
+  const versionMs = measureColdStart(STAGED, ['--version'])
+  const helpMs = measureColdStart(STAGED, ['--help'])
   console.log(`      --version  ${round(versionMs)} ms`)
   console.log(`      --help     ${round(helpMs)} ms\n`)
 
   console.log('[2/3] web 服务：启动到首个 200、空闲内存、并发吞吐')
-  const server = await measureServer(BINARY, ['web', '--port', '0', '--no-open'])
-  console.log(`      启动到 200  ${round(server.bootMs)} ms`)
-  console.log(`      空闲内存    ${round(server.idleRssMb)} MB`)
-  console.log(`      吞吐        ${round(server.throughputRps)} req/s（200 并发）\n`)
+  // 第一次是「刚装好、还没有 profile」的体验，后续是日常启动。
+  // 两者差一个建 profile 的过程，混在一起会让人以为每次启动都那么慢。
+  const server = await measureServer(STAGED, ['web', '--port', '0', '--no-open'])
+  const warm = await measureServer(STAGED, ['web', '--port', '0', '--no-open'])
+  console.log(`      首次启动    ${round(server.bootMs)} ms（含建 profile）`)
+  console.log(`      二次启动    ${round(warm.bootMs)} ms`)
+  console.log(`      空闲内存    ${round(warm.idleRssMb)} MB`)
+  console.log(`      吞吐        ${round(warm.throughputRps)} req/s（200 并发）\n`)
 
   console.log('[3/3] 分发体积')
+  // 只数「exe + vendor + 根目录伴生库」：暂存副本里可能有 exe 启动时建的
+  // node_modules 链接，整目录遍历会把 vendor 数第二遍，所以按已知组成求和。
+  const sidecarBytes = readdirSync(dirname(STAGED))
+    .filter(name => /\.(?:dll|so|dylib)$/i.test(name))
+    .reduce((sum, name) => sum + statSync(join(dirname(STAGED), name)).size, 0)
+  const distBytes = statSync(STAGED).size + modulesBytes + sidecarBytes
   console.log(`      dsh.exe            ${binaryMb} MB`)
-  console.log(`      dist/node_modules  ${toMb(modulesBytes)} MB`)
-  console.log(`      合计               ${toMb(statSync(BINARY).size + modulesBytes)} MB\n`)
+  console.log(`      dist/vendor        ${toMb(modulesBytes)} MB`)
+  console.log(`      合计（含伴生库）    ${toMb(distBytes)} MB\n`)
 
   console.log('| 指标 | 实测 |')
   console.log('| :--- | ---: |')
   console.log(`| 冷启动 \`--version\` | ${round(versionMs)} ms |`)
   console.log(`| 冷启动 \`--help\` | ${round(helpMs)} ms |`)
-  console.log(`| 启动到首个 HTTP 200 | ${round(server.bootMs)} ms |`)
-  console.log(`| 空闲常驻内存 | ${round(server.idleRssMb)} MB |`)
-  console.log(`| 并发吞吐 | ${round(server.throughputRps)} req/s |`)
+  console.log(`| 首次启动到 HTTP 200 | ${round(server.bootMs)} ms |`)
+  console.log(`| 二次启动到 HTTP 200 | ${round(warm.bootMs)} ms |`)
+  console.log(`| 空闲常驻内存 | ${round(warm.idleRssMb)} MB |`)
+  console.log(`| 并发吞吐 | ${round(warm.throughputRps)} req/s |`)
   console.log(`| 可执行文件 | ${binaryMb} MB |`)
   console.log(`| 磁盘资源 | ${toMb(modulesBytes)} MB |`)
 }
