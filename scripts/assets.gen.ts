@@ -488,6 +488,13 @@ export function subprocessClosure(rootDir: string): Set<string> {
  * @param keepLibJs 该包的 lib/*.js 是否要作为子进程脚本保留。
  */
 export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = false): boolean {
+  // 包根目录的 README 一律保留。
+  //
+  // dsh-doc 技能的查找顺序是「先读这个包的 README.md，再读 src/ 下的实现文件」，
+  // 所以 README 是它认知一个包的第一手材料。这里只放行包根下的 README（含
+  // README.zh.md 这类带语言后缀的版本），目录里的其它 Markdown 仍按文档过滤。
+  if (parts.length === 1 && /^README(?:\.[\w-]+)?\.md$/i.test(parts[0] ?? ''))
+    return true
   // 只保留本平台的预编译产物，其它平台的目录整目录跳过。
   //
   // parts 已经按分隔符拆开，所以这里要找的是「prebuilds 之后的那一段」，

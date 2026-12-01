@@ -154,13 +154,15 @@ describe('asset pruning', () => {
       'descriptions',
       'arInsecureContext.md',
     ], false)).toBe(true)
-    // 纯文档剔除（代码里出现也只是注释链接）
-    expect(keep(['README.md'], false)).toBe(false)
-    expect(keep(['README.zh.md'], false)).toBe(false)
+    // 包根的 README 保留：dsh-doc 技能的第一步就是读它。
+    expect(keep(['README.md'], false)).toBe(true)
+    expect(keep(['README.zh.md'], false)).toBe(true)
+    // 目录里的文档仍然剔除。
     expect(keep(['doc', 'usage.md'], false)).toBe(false)
+    expect(keep(['docs', 'user', 'index.md'], false)).toBe(true)
     // 整包复制走同一套规则
     expect(keep(['assets', 'office', 'SKILL.md'], true)).toBe(true)
-    expect(keep(['README.md'], true)).toBe(false)
+    expect(keep(['README.md'], true)).toBe(true)
   })
 
   test('整包复制的包不受扩展名限制', () => {

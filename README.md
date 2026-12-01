@@ -76,12 +76,12 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 425 MB）：
+最终产出位于 `packages/<slug>/dist/`（合计 434 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
 | `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 少量嵌入资源） | 130 MB |
-| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、原生模块） | 277 MB |
+| `dist/vendor/**` | 全部依赖包（含 LibreOffice 引擎、文档、原生模块） | 284 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 > 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
@@ -115,7 +115,7 @@ dist\dsh.exe web --port 3080
 | 启动到首个 HTTP 200 | **1040 ms** | 2050 ms |
 | 空闲常驻内存 | **226 MB** | 295 MB |
 | 并发吞吐（200 并发） | **1702 req/s** | 1434 req/s |
-| 分发体积 | **425 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
+| 分发体积 | **434 MB**（单文件 + 资源） | 832 MB + Node 运行时 |
 
 ### 冷启动耗时拆解
 
@@ -240,7 +240,7 @@ bumpp.config.ts             版本发布配置
 
 ### 3. 目录布局、裁剪与嵌入边界
 
-* **磁盘布局**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包；剔除 `.map` / `.d.ts` / `.tsbuildinfo` / `.ts`；`skills/`、`assets/`、`resources/`、`templates/` 因存在动态路径拼装**整目录保留**；`docs/` 整棵保留；`src/` 不打包（约 30 MB 纯源码，`lib/` 已可读）。`prebuilds/<platform>` 只保留当前平台。
+* **磁盘布局**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包；剔除 `.map` / `.d.ts` / `.tsbuildinfo` / `.ts`；`skills/`、`assets/`、`resources/`、`templates/` 因存在动态路径拼装**整目录保留**；`docs/` 整棵保留；各包根目录的 `README.md` 保留（`dsh-doc` 技能的第一步就是读它），目录内的其它 Markdown 仍剔除；`src/` 不打包（约 30 MB 纯源码，`lib/` 已可读）。`prebuilds/<platform>` 只保留当前平台。
 
 * **`vendor` 与 `node_modules`**：发布包里资源目录只能叫 `vendor`——npm/bun 打包会无条件丢弃名为 `node_modules` 的目录，`files` 字段显式写了也没用。但 Node 的模块解析链只认 `node_modules`，名字不对时三条链路会一起落空，而且**全是静默的**：
 
