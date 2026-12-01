@@ -238,53 +238,29 @@ bumpp.config.ts             版本发布配置
 * **包内相对路径**（`preload/patches/package-relative-url.ts`）：将基于 `import.meta.url` 的资源寻址重写为三段回退：`原路径` → `嵌入根/node_modules/<pkg>/` → `磁盘安装目录`（`__DSH_INSTALL_ROOT__` 已含 `node_modules` 层级）。
 * **`exports` 通配符兜底**（`preload/utils/manifest.ts`）：Bun 1.4.5 的 `createRequire().resolve()` 不支持 `"./assets/*"` 通配符映射，通过 `shimExportsWildcard()` 手工解析兜底。**必须与 `inlinePackageManifest()` 同处一个补丁**（Bun 仅执行首个命中的 `onLoad`）。
 
-### 3. 资源裁剪与资产嵌入
+### 3. 目录布局、裁剪与嵌入边界
 
-* **运行期按需裁剪**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包；仅保留运行期读取的 Markdown（`SKILL.md`、`descriptions/*.md`、`references/*.md`）；`skills/`、`assets/`、`resources/`、`templates/` 因存在动态路径拼装，**整目录保留**。`prebuilds/<platform>` 只保留当前平台（早先正则要求前导 `prebuilds/` 却拿单个路径段去匹配，六个平台全被打进包，已修）。
+* **磁盘布局**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包；剔除 `.map` / `.d.ts` / `.tsbuildinfo` / `.ts`；`skills/`、`assets/`、`resources/`、`templates/` 因存在动态路径拼装**整目录保留**；`docs/` 整棵保留；`src/` 不打包（约 30 MB 纯源码，`lib/` 已可读）。`prebuilds/<platform>` 只保留当前平台。
 
-* **嵌入与否的判定规则**：编译产物把资源放在虚拟根（`B:/~BUN/root/node_modules`），`node:fs` 能读，但**解析类 API 会落到真实 `node_modules`**。实测（exe 内执行）：
+* **`vendor` 与 `node_modules`**：发布包里资源目录只能叫 `vendor`——npm/bun 打包会无条件丢弃名为 `node_modules` 的目录，`files` 字段显式写了也没用。但 Node 的模块解析链只认 `node_modules`，名字不对时三条链路会一起落空，而且**全是静默的**：
 
-| 用法 | 嵌入后 | 结论 |
-| --- | --- | --- |
-| `createRequire(import.meta.url)('pkg')` | 正常 | 可嵌入（bundler 已打包） |
-| `createRequire(...).resolve('pkg')` | `Cannot find module` | 必须落磁盘 |
-| `createRequire(...).resolve.paths('pkg')` | 空数组 | 必须落磁盘 |
-| `import.meta.resolve('pkg/sub')` | 指向真实 `node_modules` | 目标必须落磁盘 |
-| `readFileSync(join(import.meta.dir, ...))` | 正常（虚拟根可读） | 可嵌入 |
-| `new URL('../x', import.meta.url)` | 指向虚拟根上一级 | 需 `packageRelativeUrl` 垫片 |
-| 子进程按磁盘路径启动脚本 | 虚拟根不可执行 | 必须落磁盘 |
+  | 调用点 | 失败表现 |
+  | --- | --- |
+  | `createRequire().resolve()` | `Cannot find module` |
+  | cordis loader 的 `resolveSync()` | 抛错被 catch，该行直接被跳过 |
+  | `dsh-client-modules` 的 `locatePkgJson()` | 返回 `undefined` |
 
-* **嵌入与磁盘分离**：`stageEmbeddable()` 把可嵌入资源（193 文件 / 1.4 MB）暂存至 `.temp/embed-stage/node_modules`，再由 `compile.assets` 打进 exe（`preload/realpath.ts` 拦截 `realpathSync`，避免访问虚拟盘符 `B:\` 报 `ENOENT`）。嵌入**默认开启**：早先它由 `DSH_BUN_EMBED_ASSETS=1` 控制，而全仓库无人设置该变量，于是暂存区每次白建、可嵌入文件一个都没进 exe。需要对比时设 `DSH_BUN_NO_EMBED=1`。
+  合起来的结果是：服务器照常回 200、页面里也有 `__DSH_BOOT__`，但 `entries` 是空数组——浏览器端一个模块都不加载，页面只有 3387 B 而不是 46422 B，stderr 一个错都没有。
 
-* **裸包不重复**：`node-pty`、`koffi`、`yaml`、`undici` 这类非作用域包一律落盘（子进程按真实路径解析 import），因此不能再嵌一份。早先 `diskOnlyPackages()` 无条件给名字补 `@deepseek-ai/` 前缀，裸包永远匹配不上，同一批文件在 exe 与 `vendor/` 各存一份，实测重复 3.7 MB（暂存区 5.1 MB → 1.4 MB）。
+  所以**二进制每次启动都会在自身目录建一个 `node_modules` 链接指向 `vendor`**（`preload/install.ts`：Windows 用 junction，POSIX 用目录符号链接；每次重建，只删同名链接不碰真实目录）。只动链接不动 `vendor`，发布物依旧是 `vendor`。
 
-`vendor/` 实测分布（Windows x64）：
+* **文档必须落盘**：`docs/`（671 文件 / 9.7 MB）留在磁盘上，因为官方 npm 布局规定它在 `<DSH_INSTALL_DIR>/docs/user/index.md`，而 `dsh-doc` 技能按这条路径找资料；更要紧的是 AI 实际用的 `pwsh`、`bash`、`grep` 都是**真实进程**，读不到 exe 里的虚拟文件，只有进程内的 `read` 工具读得到。同一理由适用于全部依赖包。
 
-| 类别 | 体积 | 为什么留在磁盘 |
-| --- | --- | --- |
-| LibreOffice 引擎 | 188.9 MB | 外部二进制，由子进程执行 |
-| 锚点包「壳」（286 个） | 约 35 MB | profile 按包名用 `resolve.paths()` 定位，虚拟根下返回空；但只需真实**目录**存在 |
-| 闭包 / 原生 / 整包复制 | 约 4 MB | 子进程按真实路径 import；原生模块要 dlopen |
+* **仍然嵌入的部分**：少数必须从 bundle 内读取的资源（193 文件 / 1.4 MB）走 `compile.assets`；`preload/virtual-stream.ts` 为虚拟路径补上 `createReadStream` 回退（官方可读 API 只有 `readFileSync` / `existsSync` / `statSync` / `readdirSync` 与 `Bun.file()`），保证「部分嵌入」的配置也不会出现页面能开、脚本全 404。
 
-锚点包只保留壳：`package.json`、`cordis.patch.yml`、`locale/`、`assets/`，以及**浏览器要下载的 `lib/client*.js`**（HTTP 路由用 `createReadStream` 读真实文件）。它们的 `lib/index.js` 已经 bundle 进 exe，不再在磁盘留一份 —— 这一项让分发从 416 MB 降到 377 MB、文件数从 5522 降到 4538。
+* **裸包不重复**：`node-pty`、`koffi`、`yaml`、`undici` 这类非作用域包一律落盘（子进程按真实路径解析 import），因此不能再嵌一份。
 
-以下四类永久留在磁盘（`DISK_ONLY`）：
-1. **HTTP 静态资源与 `lib/client*.js`**：`createReadStream` 读不到 `B:\~BUN` 虚拟路径；
-2. **子进程脚本**：需真实文件路径供运行时加载；
-3. **LibreOffice 引擎**：177 MB 独立二进制，无法嵌入；
-4. **原生模块包**（`node-pty`）：`conpty.node` / `pty.node` 是真实 DLL，无法嵌入。
-
-* **相对 URL 垫片**（`preload/patches/package-relative-url.ts`）：`new URL('../skills/x.md', import.meta.url)` 这类读法在 exe 里会落到虚拟根上一级，因此统一改写成「原路径 → 嵌入根 `node_modules/<pkg>/` → 安装目录磁盘副本」三级查找。`scripts/checks.ts` 扫描全部 `@deepseek-ai/*/lib`，发现用了相对 URL 却既不在覆盖名单也不在「已知无需覆盖」表里时**中断构建**——这类缺失不会报错，只会让功能静默消失。
-* **安装锚点包**（`ANCHOR_PACKAGES`，287 个）：profile 组装时，`dsh-app-boot` 会**按包名**解析每个 bundle 以及 bundle patch 里 insert 的每个插件。所以这一整套必须**同桌吃饭**——都在 `vendor/` 里且 `lib` 完整：
-  * `dsh` 自身（安装锚点的起点）
-  * 所有带 `cordis.patch.yml` 的 bundle（27 个）
-  * 这些 patch 里 `name:` 引用的插件（260 个）
-
-  少一个就会落到环境里别处的旧副本，触发 `Plugin @deepseek-ai/dsh-session@0.2.2-rc.1 is incompatible with dsh 0.2.3-alpha.3`，插件被禁用、依赖它的服务全拿不到，最终 `agent-loop (required)` 缺 `agents`/`sessions` 而启动失败。
-
-  两份名单都从文件**推导**（`bundlePackages()` / `bundlePluginPackages()`），上游新增 bundle 不会被漏掉。
-
-
+* **相对 URL 垫片**（`preload/patches/package-relative-url.ts`）：`new URL('../skills/x.md', import.meta.url)` 这类读法在 exe 里会落到虚拟根上一级，因此统一改写成「原路径 → 嵌入根 `node_modules/<pkg>/` → 安装目录」三级查找。`scripts/checks.ts` 扫描全部 `@deepseek-ai/*/lib`，发现用了相对 URL 却既不在覆盖名单也不在「已知无需覆盖」表里时**中断构建**——这类缺失不会报错，只会让功能静默消失。
 
 ### 4. 子进程免 Node 化
 
