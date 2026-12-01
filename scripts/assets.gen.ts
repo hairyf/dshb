@@ -557,18 +557,17 @@ export function diskOnlyPackages(rootDir: string, closure?: ReadonlySet<string>)
   const names = new Set<string>()
   // 命中 NEVER_EMBED_PREFIXES 的包一律落盘，理由见该常量的注释。
   for (const name of readdirSync(rootDir)) {
-    if (!name.startsWith('@')) {
-      if (existsSync(join(rootDir, name, 'package.json')))
-        names.add(name)
+    if (!name.startsWith('@'))
       continue
-    }
     for (const scoped of readdirSync(join(rootDir, name))) {
       const qualified = `${name}/${scoped}`
       if (isNeverEmbed(qualified) && existsSync(join(rootDir, name, scoped, 'package.json')))
         names.add(qualified)
     }
   }
-  // 闭包里的包全部落盘：子进程按真实路径解析 import。闭包同时含作用域包与裸包。
+  // 其余包默认嵌入（能嵌的都嵌），只有两类例外必须落盘：
+  //   1. 子进程脚本的依赖闭包——真实 Node 进程按磁盘路径解析 import；
+  //   2. 需要 dlopen 且带伴生文件的包（node-pty 的 conpty.dll 在 .node 旁边）。
   for (const name of closure ?? subprocessClosure(rootDir))
     names.add(name)
   for (const name of NATIVE_LAZY_PACKAGES)

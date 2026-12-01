@@ -3,8 +3,9 @@
 // 四个生成脚本各自有 import.meta.main 守卫，所以用子进程串行调用；
 // 步骤编号通过 DSHB_BUILD_STEPS / DSHB_BUILD_STEP 环境变量传给子进程，
 // 输出格式由 scripts/report.ts 统一管理。
+import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import process from 'node:process'
 import { dshBuildPlugin } from '../preload/build.ts'
 import { EMBED_STAGE_DIR } from './assets.gen.ts'
@@ -231,4 +232,63 @@ function verifyPackagedLayout(dist: string): void {
     process.exit(1)
   }
   ok(`Packaged layout: ${required.length} critical paths + engine (${engineDirs.join(', ')}, ${engineMb.toFixed(0)} MB) present`)
+
+  verifyPublishManifest(dist)
+}
+
+/**
+ * 校验「发布清单 == dist 目录」。
+ *
+ * 两者不一致是最难发现的一类问题：本地跑的 dist 与用户装到的 tarball 不同，
+ * 而所有测试都只验证前者。已经遇到过一次——dsh-app-boot 自带的
+ * node_modules/ajv 在 dist 里、却被 npm pack 无条件丢弃。
+ *
+ * bun pm pack --dry-run 会逐条列出「将会打包哪些文件」，且不做压缩，比真打包
+ * 快两个数量级。这里把它与 dist 里的实际文件集合对比，多一个少一个都中断构建。
+ * @param dist 平台包里的 dist 目录。
+ */
+function verifyPublishManifest(dist: string): void {
+  const pkgDir = join(dist, '..')
+  // 用正在运行的 bun 可执行文件，而不是 PATH 里的 'bun'：本机与 CI 都未必把
+  // 它加进 PATH，找不到时 spawnSync 返回 status=null，看起来像打包失败。
+  const result = spawnSync(process.execPath, ['pm', 'pack', '--dry-run'], { cwd: pkgDir, encoding: 'utf8' })
+  if (result.status !== 0) {
+    fail('bun pm pack --dry-run failed: ' + (result.stderr ?? '').slice(0, 200))
+    process.exit(1)
+  }
+  const listed = new Set<string>()
+  for (const line of (result.stdout ?? '').split('\n')) {
+    const match = /^packed\s+\S+\s+(dist\/.+)$/.exec(line.trim())
+    if (match !== null)
+      listed.add((match[1] ?? '').replaceAll('\\', '/'))
+  }
+  if (listed.size === 0) {
+    fail('bun pm pack --dry-run produced no dist/ entries; packaging rules changed?')
+    process.exit(1)
+  }
+  const actual = new Set<string>()
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name)
+      if (entry.isSymbolicLink())
+        continue
+      if (entry.isDirectory())
+        walk(full)
+      else
+        actual.add('dist/' + relative(pkgDir, full).split(sep).slice(1).join('/'))
+    }
+  }
+  walk(dist)
+
+  const dropped = [...actual].filter(path => !listed.has(path))
+  const extra = [...listed].filter(path => !actual.has(path))
+  if (dropped.length > 0 || extra.length > 0) {
+    const detail = [
+      dropped.length > 0 ? 'dropped by pack (' + dropped.length + '): ' + dropped.slice(0, 5).join(', ') : '',
+      extra.length > 0 ? 'only in pack (' + extra.length + '): ' + extra.slice(0, 5).join(', ') : '',
+    ].filter(Boolean).join(' | ')
+    fail('Publish manifest does not match dist: ' + detail)
+    process.exit(1)
+  }
+  ok('Publish manifest: ' + listed.size + ' files, identical to dist')
 }
