@@ -227,6 +227,9 @@ const KEEP_LIB_JS = new Set([
   // 且 spawnRunnerInvocation() 用 import.meta.resolve 定位它——编译产物里解析不到，
   // 必须让这个包的真实文件留在磁盘上。
   'dsh-subprocess-local',
+  // 锚点包：install.ts 用 dsh 的 package.json 判断「磁盘上有没有真包」，
+  // 上游再从它出发按包名找 bundle，所以三者的 lib 都要完整保留。
+  ...ANCHOR_PACKAGES,
 ])
 
 /**
@@ -499,6 +502,14 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
       return false
     }
   }
+  // 文档目录整棵保留。
+  //
+  // 官方 npm 布局规定文档在 <DSH_INSTALL_DIR>/docs/...，而 DSH_INSTALL_DIR 就是
+  // @deepseek-ai/dsh 这个包目录；dsh-doc 技能照着这条路径找资料。文档必须留在
+  // 磁盘上：AI 常用的 pwsh / bash / grep 都是真实进程，读不到 exe 里的虚拟文件，
+  // 只有进程内的 read 工具读得到。所以 docs/ 不进嵌入，也不做裁剪。
+  if (parts[0] === 'docs')
+    return true
   // 整包复制优先：闭包里的包要能被真实 import。
   if (fullCopy) {
     const name = parts[parts.length - 1] ?? ''

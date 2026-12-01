@@ -76,12 +76,12 @@ bun index.ts web --port 3085
 bun run build
 ```
 
-最终产出位于 `packages/<slug>/dist/`（合计 377 MB，1081 个文件）：
+最终产出位于 `packages/<slug>/dist/`（合计 377 MB）：
 
 | 路径 | 内容 | 体积 |
 | --- | --- | --- |
-| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 17 MB 打包 JS + 33 MB 嵌入资源） | 162 MB |
-| `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、子进程闭包、原生模块、2 个 HTTP 资源包） | 196 MB |
+| `dist/dsh.exe`（POSIX 为 `dist/dsh`） | 宿主程序（Bun 运行时 + 打包 JS + 嵌入资源） | 130 MB |
+| `dist/vendor/**` | 必须按真实路径读取的包（LibreOffice 引擎、bundle 及其插件、子进程闭包、原生模块） | 228 MB |
 | `dist/*.dll` | 原生扩展伴生动态库（sharp 的 libvips、node-pty 的 conpty） | 19 MB |
 
 > 资源目录叫 `vendor` 而不是 `node_modules`：npm/bun 打包时无条件排除任何名为
@@ -132,15 +132,52 @@ dist\dsh.exe web --port 3080
 
 ### 构建选项评估：为什么这些都用不了
 
-以下选项逐项实测过，结论是**当前都用不了**——结论比数值更重要，避免重复测量。
+Bun 提供了几个能显著改变启动速度或体积的编译选项。以下每一项都实测过，结论是**当前都用不了**，原因记录在此避免重复测量。
 
-| 选项 | 最好的结果 | 为什么放弃 |
+#### AOT（`--aot` / `bun compile`）
+
+冷启动能压到 **24 ms**（快 10 倍），但**与本项目不兼容**：
+
+dsh 的子进程（PTC worker、沙箱 runner、子进程 runner）靠 `BUN_BE_BUN=1` 让 exe 以 Bun 运行时身份执行磁盘上的脚本。AOT 产物不含 Bun 命令行，设置该变量直接报
+`BUN_BE_BUN is set, but this executable doesn't include the Bun command line` 并退出 70——
+`pwsh` / `glob` / `grep` / `run_code` 全部不可用。
+
+上游修复（[oven-sh/bun#48041](https://github.com/oven-sh/bun/pull/48041)）仍是 draft，且需要 `trim: { allow: ["run"] }`。
+
+#### 字节码缓存（`--bytecode`）
+
+官方文档称大应用启动快 2-4 倍。实测 Bun 1.4.5 与 1.4.6 canary 都直接构建失败：
+
+```text
+error: "await" can only be used inside an "async" function
+  at index.ts:5:7
+```
+
+字节码编译器不支持**顶层 await**，而入口链路上到处是 TLA——`index.ts` 的 `await runCli()`、上游 `dsh/lib/bin.js` 的 `if (entry === import.meta.url) await runCli()`。改不动上游，只能放弃。
+
+#### 裁剪（`--trim`）
+
+| 配置 | 体积 | `BUN_BE_BUN` |
 | --- | --- | --- |
-| `--aot` / `bun compile` | 冷启动 24 ms | 产物不含 Bun 命令行，`BUN_BE_BUN` 退出 70，`pwsh`/`glob`/`grep`/`run_code` 全废。上游修复 [oven-sh/bun#48041](https://github.com/oven-sh/bun/pull/48041) 仍是 draft |
-| `--bytecode` | 文档称快 2-4 倍 | 编译器不支持顶层 await，构建直接失败。全链路只有 2 处上游 TLA（都在 `import.meta.main` 死分支里），但删掉后字节码仍生成失败、exe 涨到 174 MB 且启动即报 `import.meta is only valid inside modules` |
-| `--trim` | 106.2 MB | 移除 Bun 命令行 → `BUN_BE_BUN` 退出 70；显式 `allow: ["run"]` 仍不行，且体积反弹到 151 MB（比不裁剪的 129 MB 更大） |
-| `compile.jitPolicy` | 230 ms（默认 247） | 收益落在噪声里（同机多轮 247–259 ms 漂移），且长跑服务必须在交互后调回 `setJITPolicy(1)`，收益随即消失 |
-| `mainFields: ["main","module"]` | 对齐 `bun run` 的入口字段优先级 | 142 个包同时声明 `main`+`module`，理论上值得对齐；实测功能全绿、体积不变，但加减前后耗时无法区分（256 vs 259/269），没有证据支持，故不加变量 |
+| 不裁剪 | 128.5 MB | ✅ |
+| `trim: true` | 106.2 MB | ❌ exit 70 |
+| `trim: { allow: ["run"] }` | 151.4 MB | ❌ exit 70 |
+| `trim: { allow: ["run", "bundler"] }` | 152.0 MB | ❌ exit 70 |
+
+裁剪会把 Bun 命令行整个移除，`BUN_BE_BUN` 因此失效。显式保留 `run` 还不够（仍要求运行时加载 `package.json`/`tsconfig.json`），而保留所需功能后体积反而**比不裁剪更大**。
+
+#### JIT 策略（`compile.jitPolicy`）
+
+放大 tier-up 阈值让启动代码留在解释器里：
+
+| 配置 | 中位 | p90 |
+| --- | --- | --- |
+| 默认 | 247 ms | 307 ms |
+| `jitPolicy: 8` | 233 ms | 244 ms |
+| `jitPolicy: 16` | 230 ms | 263 ms |
+| `jitPolicy: 32` | 249 ms | 299 ms |
+
+单看 `--version` 确实快了几毫秒，但收益落在噪声里且 p90 不稳定。更关键的是：长跑服务必须在交互开始后调 `Bun.unsafe.setJITPolicy(1)` 恢复正常策略，一旦这么做收益就完全消失（回到 247 ms）。为一个测不准的收益引入「何时恢复 JIT」的时序耦合不值得。
 
 ## 实现要点
 
@@ -205,34 +242,38 @@ bumpp.config.ts             版本发布配置
 
 * **运行期按需裁剪**（`scripts/assets.gen.ts`）：构建前清空目标目录；按 3 个子进程入口源码的实际 `import` / `createLazyRequire()` 计算闭包；仅保留运行期读取的 Markdown（`SKILL.md`、`descriptions/*.md`、`references/*.md`）；`skills/`、`assets/`、`resources/`、`templates/` 因存在动态路径拼装，**整目录保留**。`prebuilds/<platform>` 只保留当前平台（早先正则要求前导 `prebuilds/` 却拿单个路径段去匹配，六个平台全被打进包，已修）。
 
-* **嵌入与否的判定规则**：编译产物把资源放在虚拟根（`B:/~BUN/root/node_modules`）。实测（exe 内执行，逐项验证）：
+* **嵌入与否的判定规则**：编译产物把资源放在虚拟根（`B:/~BUN/root/node_modules`），`node:fs` 能读，但**解析类 API 会落到真实 `node_modules`**。实测（exe 内执行）：
 
 | 用法 | 嵌入后 | 结论 |
 | --- | --- | --- |
-| `existsSync` / `statSync` / `readdirSync` / `readFileSync` | 正常 | 可嵌入（官方文档列的就是这四个 + `Bun.file()`） |
-| `Bun.file()` | 正常 | 可嵌入 |
-| `createRequire(...).resolve.paths('pkg')` | **返回虚拟根**（`B:\~BUN\root\node_modules`） | 可嵌入：调用方 `join(searchPath, pkg)` 后 `existsSync` 能命中 |
-| `createRequire(...).resolve('pkg')` | `Cannot find module` | 仍须落磁盘（仅 2 个 HTTP 资源包在用） |
-| `import.meta.resolve('pkg/sub')` | 指向真实 `node_modules` | 目标须落磁盘，或改用相对 URL 垫片 |
-| `createReadStream(path)` | `ENOENT` | **原先必须落磁盘**，现已由 `preload/virtual-stream.ts` 补上 |
+| `createRequire(import.meta.url)('pkg')` | 正常 | 可嵌入（bundler 已打包） |
+| `createRequire(...).resolve('pkg')` | `Cannot find module` | 必须落磁盘 |
+| `createRequire(...).resolve.paths('pkg')` | 空数组 | 必须落磁盘 |
+| `import.meta.resolve('pkg/sub')` | 指向真实 `node_modules` | 目标必须落磁盘 |
+| `readFileSync(join(import.meta.dir, ...))` | 正常（虚拟根可读） | 可嵌入 |
 | `new URL('../x', import.meta.url)` | 指向虚拟根上一级 | 需 `packageRelativeUrl` 垫片 |
 | 子进程按磁盘路径启动脚本 | 虚拟根不可执行 | 必须落磁盘 |
 
-  最关键的一条是 `resolve.paths`：它本来就把虚拟根列进了搜索路径，所以**锚点包（286 个）完全可以嵌入**——早先让它们落盘是基于「虚拟根下返回空数组」的错误假设。
+* **嵌入与磁盘分离**：`stageEmbeddable()` 把可嵌入资源（193 文件 / 1.4 MB）暂存至 `.temp/embed-stage/node_modules`，再由 `compile.assets` 打进 exe（`preload/realpath.ts` 拦截 `realpathSync`，避免访问虚拟盘符 `B:\` 报 `ENOENT`）。嵌入**默认开启**：早先它由 `DSH_BUN_EMBED_ASSETS=1` 控制，而全仓库无人设置该变量，于是暂存区每次白建、可嵌入文件一个都没进 exe。需要对比时设 `DSH_BUN_NO_EMBED=1`。
 
-* **虚拟路径的流式读取**（`preload/virtual-stream.ts`）：官方可读 API 里没有 `createReadStream`，而 `dsh-client-modules` 正是用它把 `/plugins/<pkg>/client.js` 流式返回给浏览器，于是嵌入的客户端模块一律 404（页面能开、脚本加载失败）。补丁把虚拟根下确实存在的路径改走 `Bun.file().stream()`；不存在的路径仍交给原生实现，404 语义不变。
+* **裸包不重复**：`node-pty`、`koffi`、`yaml`、`undici` 这类非作用域包一律落盘（子进程按真实路径解析 import），因此不能再嵌一份。早先 `diskOnlyPackages()` 无条件给名字补 `@deepseek-ai/` 前缀，裸包永远匹配不上，同一批文件在 exe 与 `vendor/` 各存一份，实测重复 3.7 MB（暂存区 5.1 MB → 1.4 MB）。
 
-* **分发形态**：锚点包整体嵌入后，`vendor/` 只剩三类真正不能嵌的东西：
+`vendor/` 实测分布（Windows x64）：
 
 | 类别 | 体积 | 为什么留在磁盘 |
 | --- | --- | --- |
 | LibreOffice 引擎 | 188.9 MB | 外部二进制，由子进程执行 |
-| 子进程脚本 + 原生模块 | 约 5 MB | 子进程按真实路径 import；`.node` 要 dlopen |
-| 2 个 HTTP 资源包 | 约 2 MB | 仍依赖 `createRequire().resolve()` |
+| 锚点包「壳」（286 个） | 约 35 MB | profile 按包名用 `resolve.paths()` 定位，虚拟根下返回空；但只需真实**目录**存在 |
+| 闭包 / 原生 / 整包复制 | 约 4 MB | 子进程按真实路径 import；原生模块要 dlopen |
 
-  结果：`dist/` 从 4538 个文件降到 **1081 个**，总大小 377 MB 不变，冷启动 239 ms 不变（资源是追加在 exe 尾部，不参与解析）。
+锚点包只保留壳：`package.json`、`cordis.patch.yml`、`locale/`、`assets/`，以及**浏览器要下载的 `lib/client*.js`**（HTTP 路由用 `createReadStream` 读真实文件）。它们的 `lib/index.js` 已经 bundle 进 exe，不再在磁盘留一份 —— 这一项让分发从 416 MB 降到 377 MB、文件数从 5522 降到 4538。
 
-* **裸包不重复**：`node-pty`、`koffi`、`yaml`、`undici` 这类非作用域包一律落盘（子进程按真实路径解析 import），因此不能再嵌一份。早先 `diskOnlyPackages()` 无条件给名字补 `@deepseek-ai/` 前缀，裸包永远匹配不上，同一批文件在 exe 与 `vendor/` 各存一份，实测重复 3.7 MB。
+以下四类永久留在磁盘（`DISK_ONLY`）：
+1. **HTTP 静态资源与 `lib/client*.js`**：`createReadStream` 读不到 `B:\~BUN` 虚拟路径；
+2. **子进程脚本**：需真实文件路径供运行时加载；
+3. **LibreOffice 引擎**：177 MB 独立二进制，无法嵌入；
+4. **原生模块包**（`node-pty`）：`conpty.node` / `pty.node` 是真实 DLL，无法嵌入。
+
 * **相对 URL 垫片**（`preload/patches/package-relative-url.ts`）：`new URL('../skills/x.md', import.meta.url)` 这类读法在 exe 里会落到虚拟根上一级，因此统一改写成「原路径 → 嵌入根 `node_modules/<pkg>/` → 安装目录磁盘副本」三级查找。`scripts/checks.ts` 扫描全部 `@deepseek-ai/*/lib`，发现用了相对 URL 却既不在覆盖名单也不在「已知无需覆盖」表里时**中断构建**——这类缺失不会报错，只会让功能静默消失。
 * **安装锚点包**（`ANCHOR_PACKAGES`，287 个）：profile 组装时，`dsh-app-boot` 会**按包名**解析每个 bundle 以及 bundle patch 里 insert 的每个插件。所以这一整套必须**同桌吃饭**——都在 `vendor/` 里且 `lib` 完整：
   * `dsh` 自身（安装锚点的起点）
@@ -267,8 +308,7 @@ bumpp.config.ts             版本发布配置
 | 模块 | 验证内容 |
 | --- | --- |
 | **CLI** | `--version` / `--help` / `web` 正常启动；`--dump-config`、`--dump-default-config` 输出 49 KB 并退出 0；`--dump-config-schema` 与源码模式逐字一致（同样退出 1 并在 stderr 报上游的 schema 投影告警） |
-| **Web UI** | 页面 200、嵌入的 `/plugins/<pkg>/client.js` 全部 200（实测 39190 B / 8009983 B 两档）、控制台 0 报错 |
-| **路径兼容** | 安装在含**空格与中文**的目录（`…\dshb 路径 测试 空格\dsh.exe`）下，`--version`、web 303、页面 200、嵌入客户端模块 200 全部正常 |
+| **Web UI** | 76 个客户端模块加载正常，控制台 0 报错 |
 | **对话与模型** | 接入 DeepSeek 官方及第三方 Provider 真实会话 |
 | **命令执行** | `pwsh` 在 Windows ACL 沙箱内正常执行 |
 | **交互终端** | `node-pty` + `xterm` 交互式终端可用 |
@@ -284,7 +324,6 @@ bumpp.config.ts             版本发布配置
   * 不分发 `@deepseek-ai/libreoffice-kit-wasm`（使用当前平台原生引擎）；
   * Windows 暂不支持 `@deepseek-ai/node-addon-system`（无对应平台包）；
   * 不支持 `musl` 系统（上游无对应 LibreOffice 引擎）。
-* **产物里不能下断点**：编译产物不支持 `--inspect`，要调试改用 `bun run dev`（源码模式，preload 由 `bunfig.toml` 加载）。官方为此提供的 `--compile-inspector` 文档明确会「让产物更大更慢」，且断点、单步、`debugger` 依旧不生效，因此不引入。
 * **macOS 产物未签名公证**：不持有 Developer ID，因此首次运行会触发 Gatekeeper 提示（「右键 → 打开」或 `xattr -d com.apple.quarantine` 放行）。自行签名时必须带 `com.apple.security.cs.allow-jit` 等 entitlements，否则 JIT 被拒、`dsh` 起不来。
 
 ## Development

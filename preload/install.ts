@@ -30,6 +30,7 @@ declare global {
   var __DSH_BUN_EXECUTABLE__: string | undefined
 
   var __DSH_PRELOAD__: string | undefined
+  var __DSH_EMBED_ROOT__: string | undefined
 }
 
 /** 源码模式：本文件在 <项目>/preload 下，项目根的 node_modules 就在上一级。 */
@@ -53,11 +54,18 @@ if (!isSourceMode) {
   // 先看 exe 同目录有没有真包，没有就退回虚拟根——readFileSync / statSync /
   // createRequire().resolve() 在虚拟根上都能工作，realpath 由 preload/realpath.ts 兜住。
   const embeddedRoot = fileURLToPath(new URL('./node_modules', import.meta.url))
-  const diskRoot = join(dirname(process.execPath), 'vendor')
-  const installRoot = process.env.DSH_BUN_INSTALL_ROOT
-    ?? (existsSync(join(diskRoot, '@deepseek-ai', 'dsh', 'package.json'))
-      ? diskRoot
-      : embeddedRoot)
+  // 两个名字都认。发布包里资源目录只能叫 vendor（npm/bun 打包无条件排除名字是
+  // node_modules 的目录），但 Node 的解析链只认 node_modules —— 名字不对时
+  // createRequire().resolve() 与 cordis loader 的 resolveSync 会静默落空，
+  // 客户端模块清单变空，页面照常打开却一个模块都不加载。启动器会在 spawn 之前
+  // 把 vendor 改回 node_modules，这里对两种布局都兼容。
+  const binaryDir = dirname(process.execPath)
+  const diskRoot = [
+    join(binaryDir, 'node_modules'),
+    join(binaryDir, 'vendor'),
+  ]
+    .find(root => existsSync(join(root, '@deepseek-ai', 'dsh', 'package.json')))
+  const installRoot = process.env.DSH_BUN_INSTALL_ROOT ?? diskRoot ?? embeddedRoot
   const requireFromInstall = createRequire(join(installRoot, '@deepseek-ai', 'dsh', 'package.json'))
 
   /** 包清单缓存：解析一个裸包名会反复探测同一批目录。 */
@@ -231,6 +239,7 @@ if (!isSourceMode) {
 
   globalThis.__DSH_BUILTIN_PLUGINS__ = BUILTIN_PLUGINS
   globalThis.__DSH_INSTALL_ROOT__ = installRoot
+  globalThis.__DSH_EMBED_ROOT__ = embeddedRoot
   globalThis.__DSH_INSTALL_BASE_URL__ = pathToFileURL(join(installRoot, '@deepseek-ai', 'dsh', 'index.js')).href
   globalThis.__DSH_RESOLVE_SPECIFIER__ = resolveSpecifier
 
