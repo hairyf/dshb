@@ -109,6 +109,9 @@ bun index.ts web --port 3085              # 源码模式
 
 ## 实现要点
 
+<details>
+<summary>实现要点</summary>
+
 ### 1. `vendor` 与 `node_modules`
 
 资源目录只能叫 `vendor`，但 Node 的解析链只认 `node_modules`。名字不对时三条链路会一起落空，而且全是静默的：
@@ -149,6 +152,8 @@ bun index.ts web --port 3085              # 源码模式
 | 发布清单 | `bun pm pack --dry-run` 与实际 `dist/` 逐文件比对，多一个少一个都中止 |
 
 最后一项针对的是一类特殊问题：本地跑的是 `dist/`，用户装的是 tarball，两者不一致时**所有测试都还是绿的**。已经踩过一次——`dsh-app-boot` 自带的 `node_modules/ajv` 在 `dist/` 里，却被 `npm pack` 无条件丢弃。
+
+</details>
 
 ## 已验证功能
 
