@@ -267,7 +267,8 @@ bumpp.config.ts             版本发布配置
 | 模块 | 验证内容 |
 | --- | --- |
 | **CLI** | `--version` / `--help` / `web` 正常启动；`--dump-config`、`--dump-default-config` 输出 49 KB 并退出 0；`--dump-config-schema` 与源码模式逐字一致（同样退出 1 并在 stderr 报上游的 schema 投影告警） |
-| **Web UI** | 76 个客户端模块加载正常，控制台 0 报错 |
+| **Web UI** | 页面 200、嵌入的 `/plugins/<pkg>/client.js` 全部 200（实测 39190 B / 8009983 B 两档）、控制台 0 报错 |
+| **路径兼容** | 安装在含**空格与中文**的目录（`…\dshb 路径 测试 空格\dsh.exe`）下，`--version`、web 303、页面 200、嵌入客户端模块 200 全部正常 |
 | **对话与模型** | 接入 DeepSeek 官方及第三方 Provider 真实会话 |
 | **命令执行** | `pwsh` 在 Windows ACL 沙箱内正常执行 |
 | **交互终端** | `node-pty` + `xterm` 交互式终端可用 |
@@ -283,6 +284,7 @@ bumpp.config.ts             版本发布配置
   * 不分发 `@deepseek-ai/libreoffice-kit-wasm`（使用当前平台原生引擎）；
   * Windows 暂不支持 `@deepseek-ai/node-addon-system`（无对应平台包）；
   * 不支持 `musl` 系统（上游无对应 LibreOffice 引擎）。
+* **产物里不能下断点**：编译产物不支持 `--inspect`，要调试改用 `bun run dev`（源码模式，preload 由 `bunfig.toml` 加载）。官方为此提供的 `--compile-inspector` 文档明确会「让产物更大更慢」，且断点、单步、`debugger` 依旧不生效，因此不引入。
 * **macOS 产物未签名公证**：不持有 Developer ID，因此首次运行会触发 Gatekeeper 提示（「右键 → 打开」或 `xattr -d com.apple.quarantine` 放行）。自行签名时必须带 `com.apple.security.cs.allow-jit` 等 entitlements，否则 JIT 被拒、`dsh` 起不来。
 
 ## Development

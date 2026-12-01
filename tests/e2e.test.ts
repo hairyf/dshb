@@ -179,6 +179,23 @@ describe.skipIf(SKIP)('packaged binary', () => {
       const html = await page.text()
       expect(html).toContain('__DSH_BOOT__')
 
+      // 页面里引用的客户端模块必须真的能下载。
+      // 这些模块由 dsh-client-modules 用 createReadStream 流式返回，而虚拟路径
+      // 不支持 createReadStream（ENOENT），靠 preload/virtual-stream.ts 走
+      // Bun.file().stream() 兜住。少了这层兜底页面仍能打开、脚本却全 404，
+      // 所以这里必须实际取一个模块下来。
+      const clientSrc = /src="([^"]*plugins\/[^"]*client[^"]*\.js[^"]*)"/.exec(html)?.[1]
+        ?.replaceAll('&amp;', '&')
+      expect(clientSrc).toBeDefined()
+      if (clientSrc !== undefined) {
+        const moduleUrl = new URL(clientSrc, `${origin}/`).href
+        const module = await fetch(moduleUrl, {
+          headers: { cookie: cookie ?? '' },
+        })
+        expect(module.status).toBe(200)
+        expect(await module.text()).not.toBe('')
+      }
+
       // 启动期间不能有插件加载失败。
       expect(stderr).not.toMatch(/failed to (?:load|import)/)
     }
