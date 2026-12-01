@@ -253,7 +253,7 @@ function verifyPublishManifest(dist: string): void {
   // 它加进 PATH，找不到时 spawnSync 返回 status=null，看起来像打包失败。
   const result = spawnSync(process.execPath, ['pm', 'pack', '--dry-run'], { cwd: pkgDir, encoding: 'utf8' })
   if (result.status !== 0) {
-    fail('bun pm pack --dry-run failed: ' + (result.stderr ?? '').slice(0, 200))
+    fail(`bun pm pack --dry-run failed: ${(result.stderr ?? '').slice(0, 200)}`)
     process.exit(1)
   }
   const listed = new Set<string>()
@@ -275,7 +275,7 @@ function verifyPublishManifest(dist: string): void {
       if (entry.isDirectory())
         walk(full)
       else
-        actual.add('dist/' + relative(pkgDir, full).split(sep).slice(1).join('/'))
+        actual.add(`dist/${relative(pkgDir, full).split(sep).slice(1).join('/')}`)
     }
   }
   walk(dist)
@@ -284,11 +284,15 @@ function verifyPublishManifest(dist: string): void {
   const extra = [...listed].filter(path => !actual.has(path))
   if (dropped.length > 0 || extra.length > 0) {
     const detail = [
-      dropped.length > 0 ? 'dropped by pack (' + dropped.length + '): ' + dropped.slice(0, 5).join(', ') : '',
-      extra.length > 0 ? 'only in pack (' + extra.length + '): ' + extra.slice(0, 5).join(', ') : '',
+      dropped.length > 0
+        ? `dropped by pack (${dropped.length}): ${dropped.slice(0, 5).join(', ')}`
+        : '',
+      extra.length > 0
+        ? `only in pack (${extra.length}): ${extra.slice(0, 5).join(', ')}`
+        : '',
     ].filter(Boolean).join(' | ')
-    fail('Publish manifest does not match dist: ' + detail)
+    fail(`Publish manifest does not match dist: ${detail}`)
     process.exit(1)
   }
-  ok('Publish manifest: ' + listed.size + ' files, identical to dist')
+  ok(`Publish manifest: ${listed.size} files, identical to dist`)
 }
