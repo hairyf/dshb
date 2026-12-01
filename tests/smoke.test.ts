@@ -188,6 +188,23 @@ describe('asset pruning', () => {
     expect(keepPackage('dsh-session', [])).toBe(false)
     expect(keepPackage('dsh-session', ['package.json', 'cordis.patch.yml'])).toBe(true)
   })
+
+  test('resources/ 整目录保留，扩展名不进白名单也要留', () => {
+    // dsh-session-persistence-sqlite 用
+    //   new URL(`../resources/sql/${name}.sql`, import.meta.url)
+    // 读建表语句；.sql 不在 KEPT_EXTENSIONS 里，漏掉就会在插件启动时
+    // 抛「SQL file ... cannot be read」。assets/ 与 skills/ 同理。
+    expect(keep([
+      'resources',
+      'sql',
+      'derived',
+      'create-registry.sql',
+    ], false)).toBe(true)
+    expect(keep(['resources', 'anything.bin'], false)).toBe(true)
+    expect(keep(['assets', 'diagnose.ps1'], false)).toBe(true)
+    // 对照：普通包里的 .sql 仍然剔除，避免把构建脚本带进分发。
+    expect(keep(['scripts', 'seed.sql'], false)).toBe(false)
+  })
 })
 
 describe('benchmark helpers', () => {

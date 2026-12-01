@@ -105,7 +105,12 @@ const RUNTIME_MARKDOWN = /(?:^|[\\/])(?:SKILL\.md|descriptions[\\/][^\\/]*\.md|r
  * 代码用 `new URL('../skills/xxx.md', import.meta.url)` 直接读，文件名不固定，
  * 所以整个目录都要保留（不能只认 SKILL.md）。
  */
-const RUNTIME_RESOURCE_DIRS = /(?:^|[\\/])(?:skills|assets)[\\/]/i
+// resources/ 是同一类资源目录：dsh-session-persistence-sqlite 把建表与查询语句
+// 存成 resources/sql/*.sql，运行时用
+//   new URL(`../resources/sql/${name}.sql`, import.meta.url)
+// 读出来交给 SQLite。文件名不固定且扩展名不在白名单里，必须整目录保留，
+// 否则插件启动时就抛「SQL file ... cannot be read」。
+const RUNTIME_RESOURCE_DIRS = /(?:^|[\\/])(?:skills|assets|resources)[\\/]/i
 
 /**
  * 技能模板目录里的任意文件都要留：dsh-doc 技能把 templates/ 整个复制给用户当脚手架，
@@ -524,6 +529,10 @@ export function keep(parts: readonly string[], fullCopy: boolean, keepLibJs = fa
   // 技能包按路径读取 assets/ 下的脚本（例如 ACL 诊断技能的 .ps1），
   // 它们不是 KEPT_EXTENSIONS 里的类型，但运行期会 readFileSync。
   if (parts[0] === 'assets')
+    return true
+  // resources/ 与 assets/ 同理：包把运行期按路径读的数据放在这里，
+  // 文件名与扩展名都不固定（sqlite 存的是 resources/sql/*.sql）。
+  if (RUNTIME_RESOURCE_DIRS.test(parts.join('/')))
     return true
   // 技能模板目录整目录保留：dsh-doc 技能把 templates/ 原样复制成用户脚手架，
   // 里面有 index.js / preview.svg / DETAIL.md 等不在白名单里的扩展名。
