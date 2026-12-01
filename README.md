@@ -132,52 +132,16 @@ dist\dsh.exe web --port 3080
 
 ### 构建选项评估：为什么这些都用不了
 
-Bun 提供了几个能显著改变启动速度或体积的编译选项。以下每一项都实测过，结论是**当前都用不了**，原因记录在此避免重复测量。
+以下选项逐项实测过，结论是**当前都用不了**——结论比数值更重要，避免重复测量。
 
-#### AOT（`--aot` / `bun compile`）
-
-冷启动能压到 **24 ms**（快 10 倍），但**与本项目不兼容**：
-
-dsh 的子进程（PTC worker、沙箱 runner、子进程 runner）靠 `BUN_BE_BUN=1` 让 exe 以 Bun 运行时身份执行磁盘上的脚本。AOT 产物不含 Bun 命令行，设置该变量直接报
-`BUN_BE_BUN is set, but this executable doesn't include the Bun command line` 并退出 70——
-`pwsh` / `glob` / `grep` / `run_code` 全部不可用。
-
-上游修复（[oven-sh/bun#48041](https://github.com/oven-sh/bun/pull/48041)）仍是 draft，且需要 `trim: { allow: ["run"] }`。
-
-#### 字节码缓存（`--bytecode`）
-
-官方文档称大应用启动快 2-4 倍。实测 Bun 1.4.5 与 1.4.6 canary 都直接构建失败：
-
-```text
-error: "await" can only be used inside an "async" function
-  at index.ts:5:7
-```
-
-字节码编译器不支持**顶层 await**，而入口链路上到处是 TLA——`index.ts` 的 `await runCli()`、上游 `dsh/lib/bin.js` 的 `if (entry === import.meta.url) await runCli()`。改不动上游，只能放弃。
-
-#### 裁剪（`--trim`）
-
-| 配置 | 体积 | `BUN_BE_BUN` |
+| 选项 | 最好的结果 | 为什么放弃 |
 | --- | --- | --- |
-| 不裁剪 | 128.5 MB | ✅ |
-| `trim: true` | 106.2 MB | ❌ exit 70 |
-| `trim: { allow: ["run"] }` | 151.4 MB | ❌ exit 70 |
-| `trim: { allow: ["run", "bundler"] }` | 152.0 MB | ❌ exit 70 |
-
-裁剪会把 Bun 命令行整个移除，`BUN_BE_BUN` 因此失效。显式保留 `run` 还不够（仍要求运行时加载 `package.json`/`tsconfig.json`），而保留所需功能后体积反而**比不裁剪更大**。
-
-#### JIT 策略（`compile.jitPolicy`）
-
-放大 tier-up 阈值让启动代码留在解释器里：
-
-| 配置 | 中位 | p90 |
-| --- | --- | --- |
-| 默认 | 247 ms | 307 ms |
-| `jitPolicy: 8` | 233 ms | 244 ms |
-| `jitPolicy: 16` | 230 ms | 263 ms |
-| `jitPolicy: 32` | 249 ms | 299 ms |
-
-单看 `--version` 确实快了几毫秒，但收益落在噪声里且 p90 不稳定。更关键的是：长跑服务必须在交互开始后调 `Bun.unsafe.setJITPolicy(1)` 恢复正常策略，一旦这么做收益就完全消失（回到 247 ms）。为一个测不准的收益引入「何时恢复 JIT」的时序耦合不值得。
+| `--aot` / `bun compile` | 冷启动 24 ms | 产物不含 Bun 命令行，`BUN_BE_BUN` 退出 70，`pwsh`/`glob`/`grep`/`run_code` 全废。上游修复 [oven-sh/bun#48041](https://github.com/oven-sh/bun/pull/48041) 仍是 draft |
+| `--bytecode` | 文档称快 2-4 倍 | 编译器不支持顶层 await，构建直接失败。全链路只有 2 处上游 TLA（都在 `import.meta.main` 死分支里），但删掉后字节码仍生成失败、exe 涨到 174 MB 且启动即报 `import.meta is only valid inside modules` |
+| `--splitting` | 文档称编译产物可代码分割、运行时按需加载 | 实测是**空操作**：产物仍是单个 131.14 MB exe、根目录 0 个 JS chunk、文件数不变。入口是静态 import 图，没有可分割的动态边界 |
+| `--trim` | 106.2 MB | 移除 Bun 命令行 → `BUN_BE_BUN` 退出 70；显式 `allow: ["run"]` 仍不行，且体积反弹到 151 MB（比不裁剪更大） |
+| `compile.jitPolicy` | 230 ms（默认 247） | 收益落在噪声里（同机多轮 247–259 ms 漂移），且长跑服务必须在交互后调回 `setJITPolicy(1)`，收益随即消失 |
+| `mainFields: ["main","module"]` | 对齐 `bun run` 的入口字段优先级 | 142 个包同时声明 `main`+`module`，理论上值得对齐；实测功能全绿、体积不变，但加减前后耗时无法区分，没有证据支持，故不加变量 |
 
 ## 实现要点
 
