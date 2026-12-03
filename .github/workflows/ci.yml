@@ -41,11 +41,17 @@ jobs:
       - name: Regenerate builtin plugin registry
         run: bun run build:registry
 
-      - name: Static checks
-        run: |
-          bun run lint
-          bun run typecheck
-          bun run check:patches
+      # 每个检查单独一步：Windows runner 的 shell 是 pwsh，
+      # 一个 run 里并列多条命令时，步骤结果只取决于最后一条的退出码，
+      # 前面的 lint/typecheck 失败会被后面的成功掩盖（曾经真的漏过）。
+      - name: Lint
+        run: bun run lint
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Patch checks
+        run: bun run check:patches
 
       # PTC 与沙箱 runner 依赖 Node 独有的 module.registerHooks
       - name: Setup & verify Node.js
@@ -53,11 +59,14 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Build binary
+      - name: Verify module.registerHooks
+        shell: bash
         run: |
           node -e 'if (typeof require("node:module").registerHooks !== "function") process.exit(1)'
           echo "Verified node $(node --version) provides module.registerHooks"
-          bun run build
+
+      - name: Build binary
+        run: bun run build
 
       - name: Unit & end-to-end tests
         run: bun test

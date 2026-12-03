@@ -33,6 +33,9 @@
     "test": "bun test",
     "release": "bumpp"
   },
+  "dependencies": {
+    "@deepseek-ai/dsh": "0.2.3-alpha.3"
+  },
   "optionalDependencies": {
     "@dshb/darwin-arm64": "workspace:*",
     "@dshb/darwin-x64": "workspace:*",
@@ -43,13 +46,9 @@
   },
   "devDependencies": {
     "@antfu/eslint-config": "^10.0.0",
-    "@deepseek-ai/dsh": "0.2.3-alpha.3",
     "@types/bun": "latest",
     "bumpp": "^12.3.0",
     "eslint": "^10.16.0",
     "typescript": "^5.0.0"
-  },
-  "dependencies": {
-    "@deepseek-ai/dsh": "0.2.3-alpha.3"
   }
 }

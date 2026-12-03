@@ -3,9 +3,8 @@
 // 四个生成脚本各自有 import.meta.main 守卫，所以用子进程串行调用；
 // 步骤编号通过 DSHB_BUILD_STEPS / DSHB_BUILD_STEP 环境变量传给子进程，
 // 输出格式由 scripts/report.ts 统一管理。
-import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from 'node:fs'
-import { join, relative, sep } from 'node:path'
+import { join } from 'node:path'
 import process from 'node:process'
 import { dshBuildPlugin } from '../preload/build.ts'
 import { EMBED_STAGE_DIR, SCOPED_DIR, subprocessClosure } from './assets.gen.ts'
@@ -18,15 +17,6 @@ const ENTRY = join(ROOT, 'entry.ts')
 const OUTFILE = join(ROOT, 'dist', process.platform === 'win32'
   ? 'dsh.exe'
   : 'dsh')
-
-/**
- * 语音转写包名里的平台标识：Windows 写作 win，其余与 process.platform 一致。
- * 必须声明在 `import.meta.main` 之前——构建在那个代码块里就开始调用校验函数，
- * 声明在后面会被 TDZ 拦下（`Cannot access before initialization`）。
- */
-const SHERPA_PLATFORM = process.platform === 'win32'
-  ? 'win'
-  : process.platform
 
 /**
  * 是否把暂存的可嵌入资源打进可执行文件。
@@ -107,7 +97,7 @@ if (import.meta.main) {
     entrypoints: [ENTRY],
     plugins: [dshBuildPlugin],
     target: 'bun',
-    
+
     // 记录「哪些文件被内联进了 exe」：打包后的 pruneBundledSources 用它删掉磁盘上的
     // 重复副本。复用这一次构建，不额外跑一遍打包。
     metafile: true,
@@ -134,7 +124,7 @@ if (import.meta.main) {
     //   dsh/lib/bin.js           `if (import.meta.main) { … await runCli() … }`
     //   dsh/lib/bin-W6I3O0EG.js  `if (import.meta.main) await runCli();`
     // （外加我们自己的 index.ts）。这两处都在 `import.meta.main` 分支里，
-    // 被打包成依赖时该值恒为 false，是死代码。    //
+    // 被打包成依赖时该值恒为 false，是死代码。
     // 试着把它们整块删掉后重新构建：字节码仍然报
     //   `BuildMessage: Failed to generate bytecode`，
     // 产出的 exe 反而涨到 174 MB 且启动即报
@@ -145,7 +135,7 @@ if (import.meta.main) {
     // 实测（Bun 1.4.6 canary）：
     //   trim: compile.trim 生效（最小包 153→87.8 MB），但本项目零收益：128.5 MB 不变
     //   bytecode: 上游有顶层 await，编译器拒绝生成，实测直接失败
-        // 不 trim 是 128.5 MB。dsh 的每个子进程工具（pwsh/glob/grep/run_code）
+    // 不 trim 是 128.5 MB。dsh 的每个子进程工具（pwsh/glob/grep/run_code）
     // 都靠 BUN_BE_BUN 让 exe 以 Bun 身份跑磁盘脚本，这个能力不能丢。
     //
     // 不用 compile.jitPolicy：实测收益落在噪声里。
@@ -159,7 +149,8 @@ if (import.meta.main) {
       //   autoloadBunfig  会读取**当前目录**的 bunfig.toml 并执行其中的 preload——
       //                   等于让任何项目往我们的 CLI 里注入代码（实测确实会跑）。
       //   autoloadDotenv  会读取当前目录的 .env。官方 dsh 跑在 Node 上，两者都不做。
-      // 二者都影响启动期的行为一致性，不只是几毫秒的问题。      autoloadBunfig: false,
+      // 二者都影响启动期的行为一致性，不只是几毫秒的问题。
+      autoloadBunfig: false,
       autoloadDotenv: false,
       assets: EMBED_ASSETS
         ? [EMBED_STAGE]
@@ -181,12 +172,8 @@ if (import.meta.main) {
   process.env.DSHB_BUILD_STEP = '4'
   await runGenerator('package.platform.ts', 5)
 
-  // 打包后再验一遍关键路径。
-  //
-  // 这些文件不是「锦上添花」：dsh-doc 技能按 DSH_INSTALL_DIR/docs 找资料，
-  // 客户端模块清单要靠各包的 lib/client*.js 才建得起来，原生模块少一个就直接
-  // 起不来。它们被静默裁掉时页面照样能开、日志也没有错误，所以在交付前拦一道，
-  // 让上游升级导致的结构变化当场炸掉，而不是等用户发现功能没了。
+  // 打包后再验一遍：build 的最后一步会把 dist/ 移进平台包，
+  // 路径一旦写错，发布包里就没有可执行文件，而本地测试仍能通过。
   verifyPackagedLayout()
 
   endBuild(started)
@@ -273,137 +260,15 @@ function pruneBundledSources(metafile: { inputs: Record<string, unknown> } | nul
   ok(`Pruned inlined sources: ${count(removed)} files (${mb(bytes)}), ${count(dirsRemoved)} empty dirs`)
 }
 
-/**
- * 统计目录体积（跳过符号链接/目录联接，避免把同一批文件数两遍）。
- * @param dir 目录。
- * @returns 字节数。
- */
-function directorySize(dir: string): number {
-  if (!existsSync(dir))
-    return 0
-  let total = 0
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name)
-    if (entry.isSymbolicLink())
-      continue
-    total += entry.isDirectory()
-      ? directorySize(full)
-      : statSync(full).size
-  }
-  return total
-}
-
-/**
- * 只在源包确实存在时才校验的交付路径。
- *
- * 这些是平台相关的可选依赖：上游对某些平台（例如 win32-arm64 的 ripgrep、sherpa）
- * 并不发布对应包，此时 dist 里本来就不会有，写死路径只会让构建误报——上一次
- * win32-arm64 的发布就是这样被打回的。源包在 node_modules 里存在，才说明这个平台
- * 应该带上它。
- * @param packageName node_modules 下的包名。
- * @param relative 交付目录里的相对路径。
- * @returns 需要校验的路径；该平台没有这个包时返回 undefined。
- */
-function platformPath(packageName: string, relative: string): string | undefined {
-  const source = join(ROOT, 'node_modules', ...packageName.split('/'))
-  return existsSync(join(source, 'package.json'))
-    ? relative
-    : undefined
-}
-
-/**
- * 校验交付目录里的关键路径。
- * @param dist 平台包里的 dist 目录。
- */
 /** 校验交付目录：薄壳里产物只有可执行文件，依赖由 npm 装到 node_modules。 */
 function verifyPackagedLayout(): void {
   const slug = `${process.platform}-${process.arch}`
-  const binary = join(ROOT, 'packages', slug, "dist", process.platform === "win32" ? "dsh.exe" : "dsh")
+  const binary = join(ROOT, 'packages', slug, 'dist', process.platform === 'win32'
+    ? 'dsh.exe'
+    : 'dsh')
   if (!existsSync(binary)) {
     fail(`Packaged layout is missing: ${binary}`)
     process.exit(1)
   }
   ok(`Packaged layout: binary present (${mb(statSync(binary).size)}), no vendor tree`)
-}
-
-/**
- * 校验「发布清单 == dist 目录」。
- *
- * 两者不一致是最难发现的一类问题：本地跑的 dist 与用户装到的 tarball 不同，
- * 而所有测试都只验证前者。已经遇到过一次——dsh-app-boot 自带的
- * node_modules/ajv 在 dist 里、却被 npm pack 无条件丢弃。
- *
- * bun pm pack --dry-run 会逐条列出「将会打包哪些文件」，且不做压缩，比真打包
- * 快两个数量级。这里把它与 dist 里的实际文件集合对比，多一个少一个都中断构建。
- * @param dist 平台包里的 dist 目录。
- */
-function verifyPublishManifest(dist: string): void {
-  const pkgDir = join(dist, '..')
-  // 用正在运行的 bun 可执行文件，而不是 PATH 里的 'bun'：本机与 CI 都未必把
-  // 它加进 PATH，找不到时 spawnSync 返回 status=null，看起来像打包失败。
-  const result = spawnSync(process.execPath, ['pm', 'pack', '--dry-run'], { cwd: pkgDir, encoding: 'utf8' })
-  if (result.status !== 0) {
-    // 这条命令依赖 bun 的版本行为，CI 的 macOS runner 上曾经以空 stderr 退出非零。
-    // 工具链差异不该拦住发布，真正的清单不一致才拦——所以这里降级为警告，
-    // 但把两路输出都打出来，免得失败原因又被吞掉。
-    console.log(`  ⚠ Publish manifest check skipped: bun pm pack --dry-run exited ${result.status}`)
-    for (const stream of [result.stdout, result.stderr]) {
-      const text = (stream ?? '').trim()
-      if (text !== '')
-        console.log(`      ${text.split('\n').slice(0, 4).join('\n      ')}`)
-    }
-    return
-  }
-  const listed = new Set<string>()
-  for (const line of (result.stdout ?? '').split('\n')) {
-    const match = /^packed\s+\S+\s+(dist\/.+)$/.exec(line.trim())
-    if (match !== null)
-      listed.add((match[1] ?? '').replaceAll('\\', '/'))
-  }
-  if (listed.size === 0) {
-    fail('bun pm pack --dry-run produced no dist/ entries; packaging rules changed?')
-    process.exit(1)
-  }
-  const actual = new Set<string>()
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name)
-      if (entry.isSymbolicLink())
-        continue
-      if (entry.isDirectory())
-        walk(full)
-      else
-        actual.add(`dist/${relative(pkgDir, full).split(sep).slice(1).join('/')}`)
-    }
-  }
-  walk(dist)
-
-  // 按小写比对：macOS 的文件系统大小写不敏感，pack 的输出与 readdir 拿到的
-  // 路径大小写可能不同（undici 的 EventSource 目录就踩到过），那属于同一条路径。
-  const fold = (paths: Iterable<string>): Map<string, string> => {
-    const map = new Map<string, string>()
-    for (const path of paths) map.set(path.toLowerCase(), path)
-    return map
-  }
-  const listedByFold = fold(listed)
-  const actualByFold = fold(actual)
-  const dropped = [
-    ...actualByFold.keys(),
-  ].filter(key => !listedByFold.has(key)).map(key => actualByFold.get(key) ?? key)
-  const extra = [
-    ...listedByFold.keys(),
-  ].filter(key => !actualByFold.has(key)).map(key => listedByFold.get(key) ?? key)
-  if (dropped.length > 0 || extra.length > 0) {
-    const detail = [
-      dropped.length > 0
-        ? `dropped by pack (${dropped.length}): ${dropped.slice(0, 5).join(', ')}`
-        : '',
-      extra.length > 0
-        ? `only in pack (${extra.length}): ${extra.slice(0, 5).join(', ')}`
-        : '',
-    ].filter(Boolean).join(' | ')
-    fail(`Publish manifest does not match dist: ${detail}`)
-    process.exit(1)
-  }
-  ok(`Publish manifest: ${listed.size} files, identical to dist`)
 }

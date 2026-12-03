@@ -65,7 +65,9 @@ function prepareLayout(): { launcher: string, home?: string, cleanup?: () => voi
   cpSync(join(ROOT, 'bin'), join(staging, 'bin'), { recursive: true })
   cpSync(join(ROOT, 'packages', SLUG), join(staging, 'node_modules', '@dshb', SLUG), { recursive: true })
   // 依赖来自安装时的 node_modules：链接仓库里那一份，模拟真实安装。
-  symlinkSync(join(ROOT, 'node_modules', '@deepseek-ai'), join(staging, 'node_modules', '@deepseek-ai'), process.platform === 'win32' ? 'junction' : 'dir')
+  symlinkSync(join(ROOT, 'node_modules', '@deepseek-ai'), join(staging, 'node_modules', '@deepseek-ai'), process.platform === 'win32'
+    ? 'junction'
+    : 'dir')
   return {
     launcher: join(staging, 'bin', 'dshb.mjs'),
     home: join(staging, 'home'),

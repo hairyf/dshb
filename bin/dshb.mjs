@@ -61,7 +61,12 @@ function installRoot() {
 const root = installRoot()
 const child = spawn(binary, process.argv.slice(2), {
   stdio: 'inherit',
-  env: { ...process.env, ...(root === undefined ? {} : { DSH_BUN_INSTALL_ROOT: root }) },
+  env: {
+    ...process.env,
+    ...(root === undefined
+      ? {}
+      : { DSH_BUN_INSTALL_ROOT: root }),
+  },
 })
 
 // 转发退出信号，让 Ctrl-C 等交互与直接运行二进制一致。

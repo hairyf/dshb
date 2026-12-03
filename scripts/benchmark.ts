@@ -35,7 +35,9 @@ function stageBinary(): string {
     mkdirSync(BENCH_STAGE, { recursive: true })
     cpSync(dirname(PACKAGED), join(BENCH_STAGE, 'dist'), { recursive: true })
     // 依赖在根 node_modules：链接到 exe 旁边，模拟真实安装。
-    symlinkSync(join(ROOT, 'node_modules'), join(BENCH_STAGE, 'dist', 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
+    symlinkSync(join(ROOT, 'node_modules'), join(BENCH_STAGE, 'dist', 'node_modules'), process.platform === 'win32'
+      ? 'junction'
+      : 'dir')
   }
   catch {
     return PACKAGED
